@@ -1,4 +1,5 @@
 import ChartKitCore
+import Foundation
 public import Observation
 import OSLog
 
@@ -26,6 +27,21 @@ public final class ChartController {
     }
     /// Where the chart is in loading its data.
     public private(set) var phase: ChartPhase = .starting
+
+    /// The indicators on the chart.
+    public var indicators: ChartIndicators { ChartIndicators(controller: self) }
+    /// The drawings on the chart.
+    public var drawings: ChartDrawings { ChartDrawings(controller: self) }
+    /// The chart's panes.
+    public var panes: ChartPanes { ChartPanes(controller: self) }
+    /// The time span on screen.
+    public var viewport: ChartViewport { ChartViewport(controller: self) }
+
+    private(set) var indicatorList: [Indicator] = []
+    private(set) var drawingList: [Drawing] = []
+    private(set) var activeDrawingTool: DrawingTool?
+    private(set) var paneList: [Pane] = []
+    private(set) var visibleRange: DateInterval?
 
     let engine: any ChartEngine
 
@@ -153,6 +169,30 @@ public final class ChartController {
         send(.setMarket(symbol, timeframe, force: false))
     }
 
+    /// Runs `command` once earlier queued commands have finished, ignoring its reply.
+    func perform(_ command: EngineCommand) async throws(ChartError) {
+        _ = try await run(command)
+    }
+
+    /// Runs `command` and unwraps its reply with `extract`, or throws an engine error.
+    func expect<Value>(
+        _ command: EngineCommand, _ extract: (EngineReply) -> Value?
+    ) async throws(ChartError) -> Value {
+        let reply = try await run(command)
+        guard let value = extract(reply) else {
+            throw ChartError(code: .engine, message: "unexpected reply \(reply) to \(command)")
+        }
+        return value
+    }
+
+    private func run(_ command: EngineCommand) async throws(ChartError) -> EngineReply {
+        guard isRunning else {
+            throw ChartError(code: .notStarted, message: "The chart has not started.")
+        }
+        while pendingCommands > 0 { await Task.yield() }
+        return try await engine.perform(command)
+    }
+
     private func send(_ command: EngineCommand) {
         guard isRunning, !isApplyingEngineEvent else { return }
         pendingCommands += 1
@@ -188,6 +228,11 @@ public final class ChartController {
         case .seriesStyleChanged(let style): seriesStyle = style
         case .stateChanged: break
         case .share(let item): configuration.share(item)
+        case .indicatorsChanged(let list): indicatorList = list
+        case .drawingsChanged(let list): drawingList = list
+        case .drawingToolChanged(let tool): activeDrawingTool = tool
+        case .panesChanged(let list): paneList = list
+        case .visibleRangeChanged(let range): visibleRange = range
         }
     }
 }

@@ -37,11 +37,37 @@ enum EngineCommand: Sendable, Equatable {
     case setMarket(Symbol, Timeframe, force: Bool)
     case setSeriesStyle(SeriesStyle)
     case setTheme(ChartTheme.Resolved)
+    case indicatorCatalog
+    case addIndicator(IndicatorSpec)
+    case updateIndicator(Indicator.ID, [String: IndicatorValue])
+    case setIndicatorVisible(Indicator.ID, Bool)
+    case moveIndicator(Indicator.ID, IndicatorPlacement)
+    case removeIndicator(Indicator.ID)
+    case beginDrawing(DrawingTool)
+    case cancelDrawing
+    case addDrawing(DrawingTool, [ChartPoint], Pane.ID)
+    case moveDrawing(Drawing.ID, [ChartPoint])
+    case setDrawingLocked(Drawing.ID, Bool)
+    case setDrawingVisible(Drawing.ID, Bool)
+    case removeDrawing(Drawing.ID)
+    case removeAllDrawings
+    case undoDrawing
+    case redoDrawing
+    case movePane(Pane.ID, PaneMoveDirection)
+    case removePane(Pane.ID)
+    case setPaneCollapsed(Pane.ID, Bool)
+    case setPaneHeightWeight(Pane.ID, Double)
+    case showRange(DateInterval)
+    case showPreset(VisibleRangePreset)
+    case scroll(bars: Int)
+    case scrollToLatest
 }
 
 /// An engine's answer to a command.
 enum EngineReply: Sendable, Equatable {
     case none
+    case id(String)
+    case catalog([IndicatorDescriptor])
 }
 
 /// Something the engine reports to the controller.
@@ -55,4 +81,9 @@ enum EngineEvent: Sendable {
     case seriesStyleChanged(SeriesStyle)
     case stateChanged
     case share(ChartShareItem)
+    case indicatorsChanged([Indicator])
+    case drawingsChanged([Drawing])
+    case drawingToolChanged(DrawingTool?)
+    case panesChanged([Pane])
+    case visibleRangeChanged(DateInterval?)
 }
