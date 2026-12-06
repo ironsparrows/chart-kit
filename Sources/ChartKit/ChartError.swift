@@ -1,0 +1,47 @@
+/// A failure the chart reports: loading its web content, the engine, or an unsupported request.
+public struct ChartError: Error, Sendable, Equatable {
+    /// What kind of failure this is.
+    public let code: Code
+    /// A readable description of what went wrong.
+    public let message: String
+
+    /// Creates an error of `code` described by `message`.
+    public init(code: Code, message: String) {
+        self.code = code
+        self.message = message
+    }
+
+    /// The kind of a `ChartError`. New kinds can be added without breaking `switch` statements.
+    public struct Code: Hashable, Sendable {
+        private let rawValue: String
+
+        private init(_ rawValue: String) {
+            self.rawValue = rawValue
+        }
+
+        /// The chart's web content failed to load.
+        public static let webContentFailed = Code("webContentFailed")
+        /// The charting engine reported a failure.
+        public static let engine = Code("engine")
+        /// The request is not supported.
+        public static let unsupported = Code("unsupported")
+        /// A saved snapshot cannot be restored by this version.
+        public static let incompatibleSnapshot = Code("incompatibleSnapshot")
+        /// The chart was used before `start()` finished.
+        public static let notStarted = Code("notStarted")
+    }
+}
+
+/// Where the chart is in loading its data.
+public enum ChartPhase: Sendable, Equatable {
+    /// The engine is starting.
+    case starting
+    /// Bars are loading.
+    case loading
+    /// The chart is showing data.
+    case ready
+    /// The source returned no bars for the current market.
+    case noData
+    /// The chart cannot show data.
+    case failed(ChartError)
+}

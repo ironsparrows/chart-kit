@@ -9,6 +9,9 @@ let package = Package(
         .library(name: "ChartKitCore", targets: ["ChartKitCore"]),
         .library(name: "ChartKit", targets: ["ChartKit"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/pointfreeco/swift-snapshot-testing", from: "1.18.0"),
+    ],
     targets: [
         .target(
             name: "ChartKitCore",
@@ -19,6 +22,11 @@ let package = Package(
             dependencies: ["ChartKitCore"],
             swiftSettings: swiftSettings(isolatedToMainActor: true)
         ),
+        .target(
+            name: "ChartKitTestSupport",
+            dependencies: [.product(name: "InlineSnapshotTesting", package: "swift-snapshot-testing")],
+            swiftSettings: swiftSettings(isolatedToMainActor: false)
+        ),
         .testTarget(
             name: "ChartKitCoreTests",
             dependencies: ["ChartKitCore"],
@@ -26,7 +34,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ChartKitTests",
-            dependencies: ["ChartKit"],
+            dependencies: ["ChartKit", "ChartKitTestSupport"],
             swiftSettings: swiftSettings(isolatedToMainActor: true)
         ),
     ]

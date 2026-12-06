@@ -1,0 +1,71 @@
+import ChartKit
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
+
+@testable import ChartKit
+
+/// An engine that records what it is given and replays scripted events and replies.
+@MainActor
+final class RecordingEngine: ChartEngine {
+    let platformView = PlatformView()
+    let events: AsyncStream<EngineEvent>
+    private let continuation: AsyncStream<EngineEvent>.Continuation
+
+    private(set) var commands: [EngineCommand] = []
+    private(set) var setup: EngineSetup?
+    var replies: [EngineReply] = []
+    var startError: ChartError?
+    var performError: ChartError?
+    weak var controller: ChartController?
+    private var emitted = 0
+
+    init() {
+        (events, continuation) = AsyncStream.makeStream()
+    }
+
+    func start(_ setup: EngineSetup) async throws(ChartError) {
+        self.setup = setup
+        if let startError { throw startError }
+    }
+
+    func stop() {}
+
+    func perform(_ command: EngineCommand) async throws(ChartError) -> EngineReply {
+        commands.append(command)
+        if let performError { throw performError }
+        return replies.isEmpty ? .none : replies.removeFirst()
+    }
+
+    func emit(_ event: EngineEvent) {
+        emitted += 1
+        continuation.yield(event)
+    }
+
+    func clearCommands() {
+        commands.removeAll()
+    }
+
+    /// Waits until the controller has handled every emitted event and run every queued command.
+    func settle() async {
+        while let controller, controller.handledEvents < emitted || controller.pendingCommands > 0 {
+            await Task.yield()
+        }
+    }
+}
+
+extension EngineEvent: Equatable {
+    static func == (lhs: EngineEvent, rhs: EngineEvent) -> Bool {
+        switch (lhs, rhs) {
+        case (.ready, .ready), (.loading, .loading), (.noData, .noData), (.stateChanged, .stateChanged): true
+        case (.loaded(let a), .loaded(let b)): a == b
+        case (.failed(let a), .failed(let b)): a == b
+        case (.marketChanged(let s1, let t1), .marketChanged(let s2, let t2)): s1 == s2 && t1 == t2
+        case (.seriesStyleChanged(let a), .seriesStyleChanged(let b)): a == b
+        default: false
+        }
+    }
+}

@@ -1,0 +1,80 @@
+public import CoreGraphics
+public import Foundation
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+
+/// An image the chart hands to the host to share.
+public struct ChartShareItem: Sendable {
+    /// The image to share.
+    public let image: CGImage
+    /// A file name without extension to offer with the image.
+    public let suggestedName: String
+
+    /// Creates a share item.
+    public init(image: CGImage, suggestedName: String) {
+        self.image = image
+        self.suggestedName = suggestedName
+    }
+}
+
+/// Options for a chart that stay fixed while it runs.
+public struct ChartConfiguration: Sendable {
+    /// How the chart arranges its controls.
+    public var layoutMode: LayoutMode
+    /// The timeframes the chart offers.
+    public var timeframes: [Timeframe]
+    /// The locale used for labels.
+    public var locale: Locale
+    /// The time zone of the time axis.
+    public var timeZone: TimeZone
+    /// Called when the user follows a link in the chart. Defaults to opening it with the system.
+    public var openURL: @MainActor @Sendable (URL) -> Void
+    /// Called when the user shares a chart image. Defaults to ignoring it.
+    public var share: @MainActor @Sendable (ChartShareItem) -> Void
+
+    /// Creates a configuration; every option has a default.
+    public init(
+        layoutMode: LayoutMode = .automatic,
+        timeframes: [Timeframe] = [
+            .oneMinute, .fiveMinutes, .fifteenMinutes, .thirtyMinutes, .oneHour, .fourHours, .oneDay, .oneWeek, .oneMonth,
+        ],
+        locale: Locale = .current,
+        timeZone: TimeZone = .current,
+        openURL: (@MainActor @Sendable (URL) -> Void)? = nil,
+        share: @escaping @MainActor @Sendable (ChartShareItem) -> Void = { _ in }
+    ) {
+        self.layoutMode = layoutMode
+        self.timeframes = timeframes
+        self.locale = locale
+        self.timeZone = timeZone
+        self.openURL = openURL ?? { Self.openWithSystem($0) }
+        self.share = share
+    }
+
+    /// How the chart arranges its controls. New modes can be added without breaking `switch` statements.
+    public struct LayoutMode: Hashable, Sendable {
+        private let rawValue: String
+
+        private init(_ rawValue: String) {
+            self.rawValue = rawValue
+        }
+
+        /// Choose from the available width.
+        public static let automatic = LayoutMode("automatic")
+        /// Always use the compact arrangement.
+        public static let compact = LayoutMode("compact")
+        /// Always use the regular arrangement.
+        public static let regular = LayoutMode("regular")
+    }
+
+    private static func openWithSystem(_ url: URL) {
+        #if canImport(UIKit)
+        UIApplication.shared.open(url)
+        #elseif canImport(AppKit)
+        NSWorkspace.shared.open(url)
+        #endif
+    }
+}
