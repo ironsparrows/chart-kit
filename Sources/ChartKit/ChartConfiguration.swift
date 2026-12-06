@@ -36,7 +36,7 @@ public struct ChartConfiguration: Sendable {
     public var stateStore: (any ChartStateStore)?
     /// Called when the user follows a link in the chart. Defaults to opening it with the system.
     public var openURL: @MainActor @Sendable (URL) -> Void
-    /// Called when the user shares a chart image. Defaults to ignoring it.
+    /// Called when the user shares a chart image. Defaults to the share sheet on iOS and a save panel on macOS.
     public var share: @MainActor @Sendable (ChartShareItem) -> Void
 
     /// Creates a configuration; every option has a default.
@@ -50,7 +50,7 @@ public struct ChartConfiguration: Sendable {
         initialIndicators: [IndicatorSpec] = [],
         stateStore: (any ChartStateStore)? = nil,
         openURL: (@MainActor @Sendable (URL) -> Void)? = nil,
-        share: @escaping @MainActor @Sendable (ChartShareItem) -> Void = { _ in }
+        share: (@MainActor @Sendable (ChartShareItem) -> Void)? = nil
     ) {
         self.layoutMode = layoutMode
         self.timeframes = timeframes
@@ -59,7 +59,7 @@ public struct ChartConfiguration: Sendable {
         self.initialIndicators = initialIndicators
         self.stateStore = stateStore
         self.openURL = openURL ?? { Self.openWithSystem($0) }
-        self.share = share
+        self.share = share ?? { ChartShare.present($0) }
     }
 
     /// How the chart arranges its controls. New modes can be added without breaking `switch` statements.
