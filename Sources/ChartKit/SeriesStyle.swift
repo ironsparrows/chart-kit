@@ -1,11 +1,11 @@
 /// How a series is drawn. Encodes as its name.
 public struct SeriesStyle: Hashable, Sendable, Codable {
     /// Every style there is, so an engine can map each one in an exhaustive `switch`.
-    package enum Name: String, Sendable {
+    enum Name: String, Sendable {
         case candles, hollowCandles, bars, heikinAshi, line, lineWithMarkers, stepLine, area, baseline, columns
     }
 
-    package let name: Name
+    let name: Name
 
     private init(_ name: Name) {
         self.name = name

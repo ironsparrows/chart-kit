@@ -1,4 +1,3 @@
-import ChartKitCore
 import Foundation
 
 /// A kind of indicator, named by the chart's key. Any key the chart supports can be used.

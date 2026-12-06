@@ -78,6 +78,7 @@ public struct ChartConfiguration: Sendable {
         public static let regular = LayoutMode("regular")
     }
 
+    @MainActor
     private static func openWithSystem(_ url: URL) {
         #if canImport(UIKit)
         UIApplication.shared.open(url)

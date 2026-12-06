@@ -1,4 +1,3 @@
-import ChartKitCore
 import Foundation
 import Testing
 import WebKit

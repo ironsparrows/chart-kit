@@ -12,6 +12,7 @@ enum NavigationDecision: Equatable {
 }
 
 /// Owns the locked-down `WKWebView` that shows the chart, and the two-way channel to its page.
+@MainActor
 final class WebViewHost: NSObject {
     /// The page functions Swift may call. Each runs a fixed source with the payload as an argument.
     enum Function {
@@ -173,6 +174,7 @@ extension WebViewHost: WKUIDelegate {
 // MARK: - Script messages
 
 /// Forwards page messages to the host without letting the content controller keep the host alive.
+@MainActor
 private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
     private weak var host: WebViewHost?
 

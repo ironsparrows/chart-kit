@@ -1,7 +1,7 @@
 public import Foundation
 
 /// Keeps a chart's snapshot in a JSON file.
-public nonisolated struct FileChartStateStore: ChartStateStore {
+public struct FileChartStateStore: ChartStateStore {
     private let url: URL
 
     /// Creates a store for the file at `url`. Saving creates its folder.

@@ -4,9 +4,9 @@ import WebKit
 @testable import ChartKit
 
 @Suite("Web view host", .timeLimit(.minutes(1)))
-struct WebViewHostTests {
+@MainActor struct WebViewHostTests {
     /// Counts callbacks and replies to every message with `reply`, a JSON text.
-    final class Probe {
+    @MainActor final class Probe {
         var messages: [String] = []
         var urls: [URL] = []
         var terminations = 0

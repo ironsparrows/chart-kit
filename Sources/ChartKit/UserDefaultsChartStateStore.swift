@@ -1,7 +1,7 @@
 import Foundation
 
 /// Keeps a chart's snapshot in user defaults.
-public nonisolated struct UserDefaultsChartStateStore: ChartStateStore {
+public struct UserDefaultsChartStateStore: ChartStateStore {
     private let key: String
     private let suiteName: String?
 

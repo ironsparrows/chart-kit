@@ -1,4 +1,3 @@
-import ChartKitCore
 import Foundation
 import Testing
 import WebKit
@@ -262,10 +261,10 @@ extension VelaEngineTests {
 }
 
 /// Each typed indicator factory, with inputs that differ from Vela's defaults.
-nonisolated enum IndicatorFactory: CaseIterable, Sendable {
+enum IndicatorFactory: CaseIterable, Sendable {
     case sma, ema, rsi, macd, bollingerBands, vwap, volume
 
-    @MainActor var spec: IndicatorSpec {
+    var spec: IndicatorSpec {
         switch self {
         case .sma: .sma(length: 21, source: .high)
         case .ema: .ema(length: 34, source: .low)
@@ -279,10 +278,10 @@ nonisolated enum IndicatorFactory: CaseIterable, Sendable {
 }
 
 /// A command that names something the chart does not have, and the error the page throws for it.
-nonisolated enum CommandMistake: CaseIterable, Sendable {
+enum CommandMistake: CaseIterable, Sendable {
     case unknownIndicator, unknownIndicatorKind, unknownDrawing, unknownTool, unknownPane, pricePane
 
-    @MainActor var command: EngineCommand {
+    var command: EngineCommand {
         switch self {
         case .unknownIndicator: .removeIndicator("nope")
         case .unknownIndicatorKind: .addIndicator(.named("nope"))

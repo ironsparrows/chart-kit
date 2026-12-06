@@ -1,4 +1,3 @@
-import ChartKitCore
 import Foundation
 
 /// Streams live bars from data sources into the chart, one push per frame.
@@ -7,6 +6,7 @@ import Foundation
 /// subscription go out in a single `push`. A push waits for the previous one to finish. A stream that ends or
 /// throws is reported to its subscription's `onFailure` and opened again after the backoff's next delay, for as
 /// long as the subscription stays active; a bar resets the delay. Releasing the coordinator cancels its streams.
+@MainActor
 final class LiveBars {
     private let push: @MainActor ([(id: Int, bars: [Bar])]) async -> Void
     private let clock: any FrameClock

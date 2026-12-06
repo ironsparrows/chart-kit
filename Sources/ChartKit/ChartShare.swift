@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 #endif
 
 /// The system's way to hand a chart image to the user.
+@MainActor
 enum ChartShare {
     static func present(_ item: ChartShareItem) {
         #if canImport(UIKit)

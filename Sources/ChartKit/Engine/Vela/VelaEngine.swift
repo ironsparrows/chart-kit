@@ -1,4 +1,3 @@
-import ChartKitCore
 import Foundation
 import OSLog
 import WebKit
@@ -6,6 +5,7 @@ import WebKit
 /// Runs Vela in a locked-down web view and answers its data requests from the app's sources.
 ///
 /// One web view serves the engine's whole life: `stop` and a later `start` reload the page in it.
+@MainActor
 final class VelaEngine: ChartEngine {
     static let name = "vela"
     /// The version of the bundled Vela.

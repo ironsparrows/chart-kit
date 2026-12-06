@@ -44,7 +44,7 @@ extension MarketDataSource {
     ///
     /// Two bars cover the forming bar and a bar that opened between polls. A fetch error finishes
     /// the stream with that error; cancelling the consumer stops polling.
-    package func pollingLiveBars(
+    func pollingLiveBars(
         for symbol: Symbol, timeframe: Timeframe, every interval: Duration
     ) -> AsyncThrowingStream<Bar, any Error> {
         AsyncThrowingStream { continuation in

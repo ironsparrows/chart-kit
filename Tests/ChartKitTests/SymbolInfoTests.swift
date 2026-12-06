@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import ChartKitCore
+@testable import ChartKit
 
 @Suite("Symbol info")
 struct SymbolInfoTests {

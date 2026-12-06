@@ -1,6 +1,6 @@
 import Testing
 
-@testable import ChartKitCore
+@testable import ChartKit
 
 @Suite("Chart color")
 struct ChartColorTests {

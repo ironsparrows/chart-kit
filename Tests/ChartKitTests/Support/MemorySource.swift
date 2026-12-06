@@ -1,10 +1,10 @@
-import ChartKitCore
+import ChartKit
 import Foundation
 import Synchronization
 
 /// A data source that serves bars it holds, records every request, and lets tests inject failures
 /// and push live bars.
-nonisolated final class MemorySource: MarketDataSource, Sendable {
+final class MemorySource: MarketDataSource, Sendable {
     let name: String
     private let state: Mutex<State>
 
@@ -96,7 +96,7 @@ nonisolated final class MemorySource: MarketDataSource, Sendable {
 
 extension [Bar] {
     /// `count` hourly bars ending at the hour that holds `end`, with prices drifting around 100.
-    nonisolated static func hourly(count: Int, ending end: Date = Date()) -> [Bar] {
+    static func hourly(count: Int, ending end: Date = Date()) -> [Bar] {
         let hour = 3_600.0
         let latest = (end.timeIntervalSince1970 / hour).rounded(.down) * hour
         return (0..<count).map { index in

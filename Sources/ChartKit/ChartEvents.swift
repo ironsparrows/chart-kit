@@ -1,4 +1,3 @@
-public import ChartKitCore
 public import Foundation
 
 /// The point the crosshair rests on.

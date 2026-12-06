@@ -1,11 +1,10 @@
-import ChartKitCore
 import SwiftUI
 import Testing
 
 @testable import ChartKit
 
 @Suite("Chart view")
-struct ChartViewTests {
+@MainActor struct ChartViewTests {
     #if os(macOS)
     @Test func `the view reuses the controller's platform view across rebuilds`() {
         let engine = RecordingEngine()

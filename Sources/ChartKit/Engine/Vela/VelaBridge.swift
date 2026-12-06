@@ -1,9 +1,8 @@
-import ChartKitCore
 import Foundation
 
 /// Translates between ChartKit's values and the JSON the chart page sends and receives.
 ///
-/// Encoders that answer data requests are `nonisolated` so large replies can be built off the main actor.
+/// Nonisolated, so encoders that answer data requests can build large replies off the main actor.
 enum VelaBridge {
     /// A message from the page.
     enum Inbound: Sendable, Equatable {
@@ -183,40 +182,40 @@ enum VelaBridge {
     ///
     /// Bars come out sorted by time with the last bar kept for each open time. A bar with a non-finite field
     /// is dropped, and a missing volume leaves its row at five numbers.
-    nonisolated static func encodeBars(_ bars: [Bar]) -> String {
+    static func encodeBars(_ bars: [Bar]) -> String {
         #"{"bars":"# + rows(bars) + "}"
     }
 
     /// The payload of `chartkit.push`: `[{"id":n,"bars":[…]}, …]`, one entry per live subscription, with
     /// each entry's bars cleaned as `encodeBars` does.
-    nonisolated static func pushJSON(_ batches: [(id: Int, bars: [Bar])]) -> String {
+    static func pushJSON(_ batches: [(id: Int, bars: [Bar])]) -> String {
         "[" + batches.map { #"{"id":\#($0.id),"bars":"# + rows($0.bars) + "}" }.joined(separator: ",") + "]"
     }
 
     /// The reply that tells Vela a timeframe is never served, with the source's finest and suggested ones.
-    nonisolated static func unavailableJSON(finest: Timeframe, suggested: Timeframe?) -> String {
+    static func unavailableJSON(finest: Timeframe, suggested: Timeframe?) -> String {
         encode(UnavailableReply(unavailable: .init(finest: finest.velaValue, default: suggested?.velaValue)))
     }
 
     /// The reply for a request the source failed to answer.
-    nonisolated static func errorJSON(_ message: String) -> String {
+    static func errorJSON(_ message: String) -> String {
         encode(ErrorReply(error: message))
     }
 
     /// The reply to a symbols request: each symbol as Vela's symbol descriptor.
-    nonisolated static func symbolsJSON(_ symbols: [SymbolInfo]) -> String {
+    static func symbolsJSON(_ symbols: [SymbolInfo]) -> String {
         encode(
             SymbolsReply(
                 symbols: symbols.map { .init(ticker: $0.symbol.ticker, description: $0.name, type: $0.kind?.name) }))
     }
 
     /// The reply to a symbol info request; `nil` leaves the facts to Vela.
-    nonisolated static func symbolInfoReplyJSON(_ info: SymbolInfo?) -> String {
+    static func symbolInfoReplyJSON(_ info: SymbolInfo?) -> String {
         encode(SymbolInfoReply(info: info.map(VelaSymbolInfo.init)))
     }
 
     /// `info` as Vela's symbol info object.
-    nonisolated static func symbolInfoJSON(_ info: SymbolInfo) -> String {
+    static func symbolInfoJSON(_ info: SymbolInfo) -> String {
         encode(VelaSymbolInfo(info))
     }
 
@@ -242,15 +241,15 @@ enum VelaBridge {
     // MARK: - Timeframes
 
     /// The Vela value of `timeframe`, such as `"60"` for one hour.
-    nonisolated static func timeframe(_ timeframe: Timeframe) -> String { timeframe.velaValue }
+    static func timeframe(_ timeframe: Timeframe) -> String { timeframe.velaValue }
 
     /// The timeframe a Vela value names, or `nil` for one ChartKit cannot express.
-    nonisolated static func timeframe(_ value: String) -> Timeframe? { Timeframe(velaValue: value) }
+    static func timeframe(_ value: String) -> Timeframe? { Timeframe(velaValue: value) }
 
     // MARK: - Conversions
 
     /// `bars` as an array of rows, sorted, one per open time and without non-finite values.
-    private nonisolated static func rows(_ bars: [Bar]) -> String {
+    private static func rows(_ bars: [Bar]) -> String {
         var latest: [Date: Bar] = [:]
         for bar in bars where bar.isFinite { latest[bar.time] = bar }
         let rows = latest.values.sorted { $0.time < $1.time }.map { bar in
@@ -261,20 +260,20 @@ enum VelaBridge {
         return "[" + rows.joined(separator: ",") + "]"
     }
 
-    private nonisolated static func encode(_ value: some Encodable) -> String {
+    private static func encode(_ value: some Encodable) -> String {
         // The wire types hold only strings, finite numbers and booleans, which always encode.
         try! checkedEncode(value)
     }
 
     /// Throws `EncodingError` for a number that is not finite.
-    private nonisolated static func checkedEncode(_ value: some Encodable) throws -> String {
+    private static func checkedEncode(_ value: some Encodable) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 
     /// A JSON number: whole values without a fraction, the rest in Swift's shortest round-trip form.
-    private nonisolated static func number(_ value: Double) -> String {
+    private static func number(_ value: Double) -> String {
         value.rounded() == value && abs(value) < 1e15 ? String(Int64(value)) : "\(value)"
     }
 
@@ -290,7 +289,7 @@ enum VelaBridge {
 
 // MARK: - Vela values
 
-nonisolated private extension Timeframe {
+private extension Timeframe {
     /// Seconds end in `S`, minutes and hours are bare minutes, then `D`, `W` (a bare `W` for one week) and `M`.
     var velaValue: String {
         switch unit {
@@ -322,7 +321,7 @@ nonisolated private extension Timeframe {
 }
 
 /// Vela's price styles.
-private nonisolated enum VelaPriceStyle: String, Encodable {
+private enum VelaPriceStyle: String, Encodable {
     case candles, bars, heikinashi, line, linemarkers, stepline, area, baseline, columns
 
     /// The series style Vela's style draws; its candles read as filled candles.
@@ -342,7 +341,7 @@ private nonisolated enum VelaPriceStyle: String, Encodable {
 }
 
 /// A series style as Vela draws it: a price style, plus the candle look of hollow candles.
-private nonisolated struct VelaSeriesStyle {
+private struct VelaSeriesStyle {
     /// Vela's candle body settings, applied with `renderer.applyConfig({candles})`.
     struct Candles: Encodable {
         let bodyVisible: Bool
@@ -372,7 +371,7 @@ private nonisolated struct VelaSeriesStyle {
     }
 }
 
-nonisolated private extension Date {
+private extension Date {
     /// A time in Vela's epoch milliseconds.
     init(velaTime: Double) {
         self.init(timeIntervalSince1970: velaTime / 1000)
@@ -381,7 +380,7 @@ nonisolated private extension Date {
     var velaTime: Double { timeIntervalSince1970 * 1000 }
 }
 
-nonisolated private extension ChartColor {
+private extension ChartColor {
     /// Reads CSS `#rrggbb` or `#rrggbbaa`, the form Vela stores colors in.
     init?(velaValue: String) {
         let digits = velaValue.dropFirst()
@@ -393,12 +392,12 @@ nonisolated private extension ChartColor {
 }
 
 /// The input types Vela's indicators declare.
-private nonisolated enum VelaInputType: String {
+private enum VelaInputType: String {
     case int, float, bool, string, source, color, price, time, session, timeframe, symbol
     case textArea = "text_area"
 
     /// How ChartKit edits an input of this type; text with `options` is a choice among them.
-    @MainActor func kind(options: [String]?) -> IndicatorInput.Kind {
+    func kind(options: [String]?) -> IndicatorInput.Kind {
         switch self {
         case .int, .time: .int
         case .float, .price: .double
@@ -410,12 +409,12 @@ private nonisolated enum VelaInputType: String {
 }
 
 /// An indicator input value as Vela holds it: a number, text or a switch. Colors are CSS text.
-private nonisolated enum VelaInputValue: Codable {
+private enum VelaInputValue: Codable {
     case number(Double)
     case text(String)
     case flag(Bool)
 
-    @MainActor init(_ value: IndicatorValue) {
+    init(_ value: IndicatorValue) {
         switch value {
         case .int(let whole): self = .number(Double(whole))
         case .double(let number): self = .number(number)
@@ -447,7 +446,7 @@ private nonisolated enum VelaInputValue: Codable {
 
     /// The value as ChartKit holds it for an input of `type`: whole numbers of a whole-number input become
     /// `.int` and color text becomes `.color`. Without a type a number is a `.double`.
-    @MainActor func indicatorValue(for type: VelaInputType?) -> IndicatorValue {
+    func indicatorValue(for type: VelaInputType?) -> IndicatorValue {
         switch self {
         case .flag(let flag):
             return .bool(flag)
@@ -461,7 +460,7 @@ private nonisolated enum VelaInputValue: Codable {
     }
 }
 
-nonisolated private extension Bar {
+private extension Bar {
     var isFinite: Bool {
         [time.timeIntervalSince1970, open, high, low, close, volume ?? 0].allSatisfy(\.isFinite)
     }
@@ -469,11 +468,11 @@ nonisolated private extension Bar {
 
 // MARK: - Wire
 
-private nonisolated struct Envelope: Decodable {
+private struct Envelope: Decodable {
     let kind: String
 }
 
-private nonisolated struct BarsMessage: Decodable {
+private struct BarsMessage: Decodable {
     let source: String
     let ticker: String
     let timeframe: String
@@ -482,45 +481,45 @@ private nonisolated struct BarsMessage: Decodable {
     let limit: Int?
 }
 
-private nonisolated struct SymbolsMessage: Decodable {
+private struct SymbolsMessage: Decodable {
     let source: String
 }
 
-private nonisolated struct SymbolInfoMessage: Decodable {
+private struct SymbolInfoMessage: Decodable {
     let source: String
     let ticker: String
 }
 
-private nonisolated struct SubscribeMessage: Decodable {
+private struct SubscribeMessage: Decodable {
     let id: Int
     let source: String
     let ticker: String
     let timeframe: String
 }
 
-private nonisolated struct UnsubscribeMessage: Decodable {
+private struct UnsubscribeMessage: Decodable {
     let id: Int
 }
 
-private nonisolated struct LoadEndMessage: Decodable {
+private struct LoadEndMessage: Decodable {
     let bars: Int
 }
 
-private nonisolated struct MarketChangedMessage: Decodable {
+private struct MarketChangedMessage: Decodable {
     let symbol: String
     let timeframe: String
 }
 
-private nonisolated struct PriceStyleMessage: Decodable {
+private struct PriceStyleMessage: Decodable {
     let to: String
 }
 
-private nonisolated struct ViewportMessage: Decodable {
+private struct ViewportMessage: Decodable {
     let from: Double?
     let to: Double?
 }
 
-private nonisolated struct CrosshairMessage: Decodable {
+private struct CrosshairMessage: Decodable {
     struct OHLC: Decodable {
         let time: Double
         let open: Double
@@ -538,17 +537,17 @@ private nonisolated struct CrosshairMessage: Decodable {
     let ohlc: OHLC?
 }
 
-private nonisolated struct TapMessage: Decodable {
+private struct TapMessage: Decodable {
     let time: Double?
     let price: Double?
     let paneId: String?
 }
 
-private nonisolated struct IndicatorsMessage: Decodable {
+private struct IndicatorsMessage: Decodable {
     let indicators: [VelaIndicator]
 }
 
-private nonisolated struct VelaIndicator: Decodable {
+private struct VelaIndicator: Decodable {
     let id: String
     let type: String
     let title: String
@@ -557,7 +556,7 @@ private nonisolated struct VelaIndicator: Decodable {
     let inputs: [String: VelaInputValue]
     let schema: [VelaInputSchema]
 
-    @MainActor var indicator: Indicator {
+    var indicator: Indicator {
         var types: [String: VelaInputType] = [:]
         for input in schema { types[input.key] = VelaInputType(rawValue: input.type) }
         return Indicator(
@@ -568,7 +567,7 @@ private nonisolated struct VelaIndicator: Decodable {
 }
 
 /// One input as Vela's input schema describes it.
-private nonisolated struct VelaInputSchema: Decodable {
+private struct VelaInputSchema: Decodable {
     let key: String
     let title: String
     let type: String
@@ -578,7 +577,7 @@ private nonisolated struct VelaInputSchema: Decodable {
     let options: [String]?
 
     /// An unknown type reads as text; a bound left out is unbounded.
-    @MainActor var input: IndicatorInput {
+    var input: IndicatorInput {
         let type = VelaInputType(rawValue: self.type)
         let lower = min ?? -.infinity, upper = max ?? .infinity
         return IndicatorInput(
@@ -588,11 +587,11 @@ private nonisolated struct VelaInputSchema: Decodable {
     }
 }
 
-private nonisolated struct DrawingsMessage: Decodable {
+private struct DrawingsMessage: Decodable {
     let drawings: [VelaDrawing]
 }
 
-private nonisolated struct VelaDrawing: Decodable {
+private struct VelaDrawing: Decodable {
     let id: String
     let type: String
     let paneId: String
@@ -600,34 +599,34 @@ private nonisolated struct VelaDrawing: Decodable {
     let locked: Bool
     let visible: Bool
 
-    @MainActor var drawing: Drawing {
+    var drawing: Drawing {
         Drawing(
             id: Drawing.ID(rawValue: id), tool: DrawingTool(rawValue: type), pane: Pane.ID(rawValue: paneId),
             anchors: anchors.map(\.point), isLocked: locked, isVisible: visible)
     }
 }
 
-private nonisolated struct VelaPoint: Codable {
+private struct VelaPoint: Codable {
     let time: Double
     let price: Double
 
-    @MainActor init(_ point: ChartPoint) {
+    init(_ point: ChartPoint) {
         time = point.time.velaTime
         price = point.price
     }
 
-    @MainActor var point: ChartPoint { ChartPoint(time: Date(velaTime: time), price: price) }
+    var point: ChartPoint { ChartPoint(time: Date(velaTime: time), price: price) }
 }
 
-private nonisolated struct PanesMessage: Decodable {
+private struct PanesMessage: Decodable {
     let panes: [VelaPane]
 }
 
-private nonisolated struct VelaPane: Decodable {
+private struct VelaPane: Decodable {
     enum Kind: String, Decodable {
         case price, study
 
-        @MainActor var kind: Pane.Kind {
+        var kind: Pane.Kind {
             switch self {
             case .price: .price
             case .study: .study
@@ -642,22 +641,22 @@ private nonisolated struct VelaPane: Decodable {
     let heightWeight: Double?
     let indicators: [String]
 
-    @MainActor var pane: Pane {
+    var pane: Pane {
         Pane(
             id: Pane.ID(rawValue: id), kind: kind.kind, isCollapsed: collapsed,
             heightWeight: heightWeight ?? 1, indicators: indicators.map(Indicator.ID.init(rawValue:)))
     }
 }
 
-private nonisolated struct DrawingToolMessage: Decodable {
+private struct DrawingToolMessage: Decodable {
     let tool: String?
 }
 
-private nonisolated struct ScriptErrorMessage: Decodable {
+private struct ScriptErrorMessage: Decodable {
     let message: String
 }
 
-private nonisolated struct StartPayload: Encodable {
+private struct StartPayload: Encodable {
     struct Source: Encodable {
         let name: String
         let displayName: String
@@ -677,7 +676,7 @@ private nonisolated struct StartPayload: Encodable {
 }
 
 /// A built-in theme by name, or Vela's object of seven colors and a font.
-private nonisolated enum VelaTheme: Encodable {
+private enum VelaTheme: Encodable {
     case named(String)
     case colors(Colors)
 
@@ -713,7 +712,7 @@ private nonisolated enum VelaTheme: Encodable {
 }
 
 /// One `chartkit.perform` operation: the op that runs a command, and its fields in Vela's values.
-private nonisolated struct Operation: Encodable {
+private struct Operation: Encodable {
     enum Field: String, CodingKey {
         case op, symbol, timeframe, force, priceStyle, candles, theme, from, to, preset, bars, type, inputs, id
         case visible, target, tool, paneId, anchors, locked, direction, collapsed, weight
@@ -766,7 +765,7 @@ private nonisolated struct Operation: Encodable {
     ///
     /// An op without fields is written `Op.name`: a bare `.name` would pick the `EngineCommand` case of the same
     /// name and call this initializer again.
-    @MainActor init(_ command: EngineCommand) throws(ChartError) {
+    init(_ command: EngineCommand) throws(ChartError) {
         switch command {
         case .setMarket(let symbol, let timeframe, let force):
             self.init(.setMarket, [.symbol: symbol.description, .timeframe: timeframe.velaValue, .force: force])
@@ -846,7 +845,7 @@ private nonisolated struct Operation: Encodable {
         let pane: String?
         let newPane: Bool?
 
-        @MainActor init(_ placement: IndicatorPlacement) {
+        init(_ placement: IndicatorPlacement) {
             switch placement {
             case .pane(let id): (pane, newPane) = (id.rawValue, nil)
             case .newPane: (pane, newPane) = (nil, true)
@@ -856,12 +855,12 @@ private nonisolated struct Operation: Encodable {
 }
 
 #if DEBUG
-private nonisolated struct DebugLastBarReply: Decodable {
+private struct DebugLastBarReply: Decodable {
     let bar: [Double]?
 }
 #endif
 
-private nonisolated struct UnavailableReply: Encodable {
+private struct UnavailableReply: Encodable {
     struct Hints: Encodable {
         let finest: String
         let `default`: String?
@@ -870,15 +869,15 @@ private nonisolated struct UnavailableReply: Encodable {
     let unavailable: Hints
 }
 
-private nonisolated struct ErrorReply: Encodable {
+private struct ErrorReply: Encodable {
     let error: String
 }
 
-private nonisolated struct AddReply: Decodable {
+private struct AddReply: Decodable {
     let id: String
 }
 
-private nonisolated struct CatalogReply: Decodable {
+private struct CatalogReply: Decodable {
     struct Entry: Decodable {
         let type: String
         let title: String
@@ -886,7 +885,7 @@ private nonisolated struct CatalogReply: Decodable {
         let beta: Bool
         let inputs: [VelaInputSchema]
 
-        @MainActor var descriptor: IndicatorDescriptor {
+        var descriptor: IndicatorDescriptor {
             IndicatorDescriptor(
                 kind: IndicatorKind(rawValue: type), title: title, allowsMultiple: multiInstance, isBeta: beta,
                 inputs: inputs.map(\.input))
@@ -896,7 +895,7 @@ private nonisolated struct CatalogReply: Decodable {
     let indicators: [Entry]
 }
 
-private nonisolated struct SymbolsReply: Encodable {
+private struct SymbolsReply: Encodable {
     struct Descriptor: Encodable {
         let ticker: String
         let description: String?
@@ -906,11 +905,11 @@ private nonisolated struct SymbolsReply: Encodable {
     let symbols: [Descriptor]
 }
 
-private nonisolated struct SymbolInfoReply: Encodable {
+private struct SymbolInfoReply: Encodable {
     let info: VelaSymbolInfo?
 }
 
-private nonisolated struct VelaSymbolInfo: Encodable {
+private struct VelaSymbolInfo: Encodable {
     struct Timeframes: Encodable {
         let finest: String
         let `default`: String?

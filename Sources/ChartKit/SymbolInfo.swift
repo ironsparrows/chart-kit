@@ -123,7 +123,7 @@ public struct TimeOfDay: Hashable, Sendable, Codable, Comparable {
     }
 
     /// The time as four digits, such as `"0930"`.
-    package var hhmm: String {
+    var hhmm: String {
         let pad = { (value: Int) in value < 10 ? "0\(value)" : "\(value)" }
         return pad(hour) + pad(minute)
     }
@@ -131,9 +131,9 @@ public struct TimeOfDay: Hashable, Sendable, Codable, Comparable {
 
 /// When a market trades.
 public struct TradingSession: Hashable, Sendable, Codable {
-    package let opens: TimeOfDay?
-    package let closes: TimeOfDay?
-    package let extended: ClosedRange<TimeOfDay>?
+    let opens: TimeOfDay?
+    let closes: TimeOfDay?
+    let extended: ClosedRange<TimeOfDay>?
 
     private init(opens: TimeOfDay?, closes: TimeOfDay?, extended: ClosedRange<TimeOfDay>?) {
         self.opens = opens

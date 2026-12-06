@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import ChartKitCore
+@testable import ChartKit
 
 @Suite("Timeframe coding")
 struct TimeframeCodingTests {

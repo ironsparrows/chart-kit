@@ -1,4 +1,3 @@
-import ChartKitCore
 public import Foundation
 public import Observation
 import OSLog

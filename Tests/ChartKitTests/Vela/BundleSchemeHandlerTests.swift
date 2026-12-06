@@ -3,7 +3,7 @@ import Testing
 @testable import ChartKit
 
 @Suite("Bundle scheme handler")
-struct BundleSchemeHandlerTests {
+@MainActor struct BundleSchemeHandlerTests {
     @Test(arguments: [
         ("chart.html", "text/html; charset=utf-8"),
         ("chartkit-bridge.js", "text/javascript; charset=utf-8"),

@@ -3,7 +3,7 @@ import Testing
 @testable import ChartKit
 
 @Suite("Navigation policy")
-struct NavigationPolicyTests {
+@MainActor struct NavigationPolicyTests {
     @Test(arguments: [
         ("chartkit://bundle/chart.html", false, NavigationDecision.allow),
         ("https://velacharts.dev/?utm_source=vela", true, .openExternally(URL(string: "https://velacharts.dev/?utm_source=vela")!)),

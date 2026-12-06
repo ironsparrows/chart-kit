@@ -1,5 +1,3 @@
-import ChartKitCore
-import ChartKitTestSupport
 import Foundation
 import Testing
 @testable import ChartKit
@@ -237,6 +235,7 @@ private final class Recorder<Value> {
 }
 
 /// Suspends callers until it opens, ignoring cancellation as a slow sleep would.
+@MainActor
 private final class Gate {
     private var continuations: [CheckedContinuation<Void, Never>] = []
 

@@ -1,3 +1,5 @@
+public import SwiftUI
+
 /// An sRGB color with opacity, every component in `0...1`.
 public struct ChartColor: Hashable, Sendable, Codable {
     /// Red component.
@@ -24,6 +26,14 @@ public struct ChartColor: Hashable, Sendable, Codable {
             blue: Double(hex & 0xFF) / 255, opacity: opacity)
     }
 
+    /// Creates a color from a SwiftUI color, resolved in the default environment and converted to sRGB.
+    public init(_ color: Color) {
+        let resolved = color.resolve(in: EnvironmentValues())
+        self.init(
+            red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue),
+            opacity: Double(resolved.opacity))
+    }
+
     private enum CodingKeys: String, CodingKey {
         case red, green, blue, opacity
     }
@@ -44,7 +54,7 @@ public struct ChartColor: Hashable, Sendable, Codable {
     }
 
     /// The color as lowercase `#rrggbbaa`; each component rounds to the nearest byte.
-    package var cssValue: String {
+    var cssValue: String {
         let bytes = [red, green, blue, opacity].map { UInt8(($0 * 255).rounded()) }
         return "#" + bytes.map { String($0, radix: 16).leftPadded(to: 2) }.joined()
     }
@@ -118,14 +128,14 @@ public struct ChartTheme: Hashable, Sendable {
     }
 
     /// What the chart is given to draw.
-    package enum Resolved: Equatable, Sendable {
+    enum Resolved: Equatable, Sendable {
         /// A theme the chart ships, by name.
         case builtIn(String)
         case custom(Colors)
     }
 
     /// Settles the theme for the current appearance.
-    package func resolved(isDark: Bool) -> Resolved {
+    func resolved(isDark: Bool) -> Resolved {
         switch storage {
         case .dark: .builtIn("dark")
         case .light: .builtIn("light")

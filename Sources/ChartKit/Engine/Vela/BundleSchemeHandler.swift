@@ -2,6 +2,7 @@ import Foundation
 import WebKit
 
 /// Serves the chart page and its scripts from the package bundle on the `chartkit` scheme.
+@MainActor
 final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
     /// The scheme the web view loads from.
     static let scheme = "chartkit"

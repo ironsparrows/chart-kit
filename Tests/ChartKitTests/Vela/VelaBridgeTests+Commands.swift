@@ -1,6 +1,5 @@
-import ChartKitCore
-import ChartKitTestSupport
 import Foundation
+import InlineSnapshotTesting
 import Testing
 @testable import ChartKit
 

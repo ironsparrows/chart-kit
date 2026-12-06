@@ -1,7 +1,7 @@
 public import Foundation
 
 /// Somewhere a chart keeps its snapshot between launches.
-public nonisolated protocol ChartStateStore: Sendable {
+public protocol ChartStateStore: Sendable {
     /// Returns the saved snapshot, or `nil` when nothing is saved.
     func load() async throws -> ChartSnapshot?
     /// Replaces the saved snapshot.

@@ -1,9 +1,9 @@
-import ChartKitCore
 public import SwiftUI
 
 /// Shows the chart a controller drives, with a progress, no-data or failure overlay while it has nothing to draw.
 ///
 /// The controller owns the chart's view, so rebuilding this view never reloads the chart.
+@MainActor
 public struct ChartView: View {
     private let controller: ChartController
     @Environment(\.colorScheme) private var colorScheme
@@ -47,6 +47,7 @@ public struct ChartView: View {
 }
 
 #if canImport(UIKit)
+@MainActor
 private struct PlatformChartView: UIViewRepresentable {
     let view: UIView
 
@@ -54,6 +55,7 @@ private struct PlatformChartView: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {}
 }
 #elseif canImport(AppKit)
+@MainActor
 private struct PlatformChartView: NSViewRepresentable {
     let view: NSView
 

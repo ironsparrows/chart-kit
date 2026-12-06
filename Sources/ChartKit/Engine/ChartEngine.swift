@@ -1,4 +1,3 @@
-import ChartKitCore
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -9,6 +8,7 @@ typealias PlatformView = NSView
 #endif
 
 /// The charting backend the controller drives: it draws, takes commands and reports events.
+@MainActor
 protocol ChartEngine: AnyObject {
     /// The engine's name, written into every snapshot it produces.
     var name: String { get }

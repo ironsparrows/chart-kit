@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 
-@testable import ChartKitCore
+@testable import ChartKit
 
 @Suite("Market data source")
 struct MarketDataSourceTests {

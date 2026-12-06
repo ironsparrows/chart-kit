@@ -1,5 +1,4 @@
 import ChartKit
-import ChartKitCore
 import Foundation
 import Testing
 

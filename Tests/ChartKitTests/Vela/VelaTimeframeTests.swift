@@ -1,4 +1,3 @@
-import ChartKitCore
 import Testing
 @testable import ChartKit
 
