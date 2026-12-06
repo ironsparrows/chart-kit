@@ -49,13 +49,6 @@ extension ChartControllerTests {
             #expect(controller.phase == phase)
         }
 
-        @Test func `reload forces the current market`() async {
-            let (controller, engine) = await ChartControllerTests.started()
-            await controller.reload()
-            await engine.settle()
-            #expect(engine.commands == [.setMarket("BINANCE:BTCUSDT", .oneHour, force: true)])
-        }
-
         @Test func `appearance changes resend an automatic theme only`() async {
             let (automatic, automaticEngine) = await ChartControllerTests.started()
             automatic.appearanceChanged(isDark: true)

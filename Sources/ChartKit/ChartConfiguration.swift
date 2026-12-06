@@ -30,6 +30,10 @@ public struct ChartConfiguration: Sendable {
     public var locale: Locale
     /// The time zone of the time axis.
     public var timeZone: TimeZone
+    /// Indicators added the first time the chart is ready without saved state.
+    public var initialIndicators: [IndicatorSpec]
+    /// Where the chart keeps its state between launches. Defaults to nowhere.
+    public var stateStore: (any ChartStateStore)?
     /// Called when the user follows a link in the chart. Defaults to opening it with the system.
     public var openURL: @MainActor @Sendable (URL) -> Void
     /// Called when the user shares a chart image. Defaults to ignoring it.
@@ -43,6 +47,8 @@ public struct ChartConfiguration: Sendable {
         ],
         locale: Locale = .current,
         timeZone: TimeZone = .current,
+        initialIndicators: [IndicatorSpec] = [],
+        stateStore: (any ChartStateStore)? = nil,
         openURL: (@MainActor @Sendable (URL) -> Void)? = nil,
         share: @escaping @MainActor @Sendable (ChartShareItem) -> Void = { _ in }
     ) {
@@ -50,6 +56,8 @@ public struct ChartConfiguration: Sendable {
         self.timeframes = timeframes
         self.locale = locale
         self.timeZone = timeZone
+        self.initialIndicators = initialIndicators
+        self.stateStore = stateStore
         self.openURL = openURL ?? { Self.openWithSystem($0) }
         self.share = share
     }

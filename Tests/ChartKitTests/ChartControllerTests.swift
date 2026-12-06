@@ -9,13 +9,15 @@ import Testing
 extension ChartControllerTests {
     /// A started controller over a recording engine, with the startup commands cleared.
     static func started(
-        theme: ChartTheme = .automatic, engine: RecordingEngine = RecordingEngine()
+        theme: ChartTheme = .automatic, engine: RecordingEngine = RecordingEngine(),
+        configuration: ChartConfiguration = .init(), clearing: Bool = true
     ) async -> (ChartController, RecordingEngine) {
         let controller = ChartController(
-            engine: engine, symbol: "BINANCE:BTCUSDT", timeframe: .oneHour, theme: theme)
+            engine: engine, symbol: "BINANCE:BTCUSDT", timeframe: .oneHour, theme: theme,
+            configuration: configuration)
         engine.controller = controller
         await controller.start()
-        engine.clearCommands()
+        if clearing { engine.clearCommands() }
         return (controller, engine)
     }
 }

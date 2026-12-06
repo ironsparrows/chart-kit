@@ -10,6 +10,8 @@ typealias PlatformView = NSView
 
 /// The charting backend the controller drives: it draws, takes commands and reports events.
 protocol ChartEngine: AnyObject {
+    /// The engine's name, written into every snapshot it produces.
+    var name: String { get }
     /// The view that shows the chart.
     var platformView: PlatformView { get }
     /// Everything the chart reports, in order.
@@ -30,6 +32,8 @@ struct EngineSetup: Sendable {
     var seriesStyle: SeriesStyle
     var theme: ChartTheme.Resolved
     var configuration: ChartConfiguration
+    /// Saved state to restore while loading, if any.
+    var snapshot: ChartSnapshot?
 }
 
 /// A request from the controller to the engine.
@@ -61,6 +65,8 @@ enum EngineCommand: Sendable, Equatable {
     case showPreset(VisibleRangePreset)
     case scroll(bars: Int)
     case scrollToLatest
+    case snapshot
+    case restore(ChartSnapshot)
 }
 
 /// An engine's answer to a command.
@@ -68,6 +74,7 @@ enum EngineReply: Sendable, Equatable {
     case none
     case id(String)
     case catalog([IndicatorDescriptor])
+    case snapshot(ChartSnapshot)
 }
 
 /// Something the engine reports to the controller.

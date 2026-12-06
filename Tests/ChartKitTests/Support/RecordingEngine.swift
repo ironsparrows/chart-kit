@@ -11,6 +11,9 @@ import AppKit
 /// An engine that records what it is given and replays scripted events and replies.
 @MainActor
 final class RecordingEngine: ChartEngine {
+    var name = "vela"
+    private(set) var startCount = 0
+    private(set) var stopCount = 0
     let platformView = PlatformView()
     let events: AsyncStream<EngineEvent>
     private let continuation: AsyncStream<EngineEvent>.Continuation
@@ -29,10 +32,11 @@ final class RecordingEngine: ChartEngine {
 
     func start(_ setup: EngineSetup) async throws(ChartError) {
         self.setup = setup
+        startCount += 1
         if let startError { throw startError }
     }
 
-    func stop() {}
+    func stop() { stopCount += 1 }
 
     func perform(_ command: EngineCommand) async throws(ChartError) -> EngineReply {
         commands.append(command)

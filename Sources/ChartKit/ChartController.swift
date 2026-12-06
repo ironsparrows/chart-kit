@@ -27,6 +27,8 @@ public final class ChartController {
     }
     /// Where the chart is in loading its data.
     public private(set) var phase: ChartPhase = .starting
+    /// Whether the chart started from a snapshot found in the configured state store.
+    public private(set) var restoredFromStore = false
 
     /// The indicators on the chart.
     public var indicators: ChartIndicators { ChartIndicators(controller: self) }
@@ -50,6 +52,11 @@ public final class ChartController {
     @ObservationIgnored private var isDark = false
     @ObservationIgnored private var isApplyingEngineEvent = false
     @ObservationIgnored private var isStarted = false
+    @ObservationIgnored private var lastSnapshot: ChartSnapshot?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var hasSeededIndicators = false
+    /// How long the chart waits after the last state change before saving.
+    @ObservationIgnored var saveDelay: Duration = .seconds(1)
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private let commands: AsyncStream<EngineCommand>
     @ObservationIgnored private let commandContinuation: AsyncStream<EngineCommand>.Continuation
@@ -107,15 +114,46 @@ public final class ChartController {
 
     isolated deinit {
         tasks.forEach { $0.cancel() }
+        saveTask?.cancel()
         commandContinuation.finish()
     }
 
     // MARK: - Running
 
-    /// Starts the engine and begins applying changes. Calling it again does nothing.
+    /// Starts the engine, restoring saved state from the configured store, and begins applying
+    /// changes. Calling it again does nothing.
     public func start() async {
         guard !isStarted else { return }
         isStarted = true
+        var loaded: ChartSnapshot?
+        if let store = configuration.stateStore {
+            do {
+                loaded = try await store.load()
+            } catch {
+                logger.error("Loading saved chart state failed: \(String(describing: error))")
+            }
+        }
+        restoredFromStore = loaded != nil
+        hasSeededIndicators = loaded != nil
+        await boot(snapshot: loaded)
+    }
+
+    /// Restarts the engine from the last saved snapshot and loads the current market again.
+    public func reload() async {
+        guard isStarted else { return }
+        tasks.forEach { $0.cancel() }
+        tasks = []
+        saveTask?.cancel()
+        saveTask = nil
+        isRunning = false
+        pendingCommands = 0
+        engine.stop()
+        phase = .starting
+        await boot(snapshot: lastSnapshot)
+    }
+
+    private func boot(snapshot: ChartSnapshot?) async {
+        lastSnapshot = snapshot
         let events = engine.events
         tasks.append(Task { [weak self] in
             for await event in events {
@@ -125,7 +163,7 @@ public final class ChartController {
         })
         let setup = EngineSetup(
             sources: dataSources, symbol: symbol, timeframe: timeframe, seriesStyle: seriesStyle,
-            theme: theme.resolved(isDark: isDark), configuration: configuration)
+            theme: theme.resolved(isDark: isDark), configuration: configuration, snapshot: snapshot)
         do throws(ChartError) {
             try await engine.start(setup)
         } catch {
@@ -147,11 +185,58 @@ public final class ChartController {
             }
         })
         isRunning = true
+        seedInitialIndicatorsIfReady()
     }
 
-    /// Reloads the bars of the current market.
-    public func reload() async {
-        send(.setMarket(symbol, timeframe, force: true))
+    // MARK: - State
+
+    /// Captures the chart's current state.
+    public func snapshot() async throws(ChartError) -> ChartSnapshot {
+        try await expect(.snapshot) {
+            if case .snapshot(let snapshot) = $0 { snapshot } else { nil }
+        }
+    }
+
+    /// Replaces the chart's state with `snapshot`.
+    ///
+    /// Throws `ChartError.Code.incompatibleSnapshot` when another engine produced it or it was
+    /// written in a newer format.
+    public func restore(_ snapshot: ChartSnapshot) async throws(ChartError) {
+        guard snapshot.engine == engine.name else {
+            throw ChartError(
+                code: .incompatibleSnapshot,
+                message: "The snapshot comes from the \(snapshot.engine) engine, not \(engine.name).")
+        }
+        guard snapshot.format <= ChartSnapshot.currentFormat else {
+            throw ChartError(
+                code: .incompatibleSnapshot,
+                message: "Snapshot format \(snapshot.format) is newer than \(ChartSnapshot.currentFormat).")
+        }
+        try await perform(.restore(snapshot))
+    }
+
+    private func scheduleSave() {
+        guard let store = configuration.stateStore else { return }
+        saveTask?.cancel()
+        let delay = saveDelay
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            do {
+                let snapshot = try await snapshot()
+                guard !Task.isCancelled else { return }
+                lastSnapshot = snapshot
+                try await store.save(snapshot)
+            } catch {
+                logger.error("Saving chart state failed: \(String(describing: error))")
+            }
+        }
+    }
+
+    private func seedInitialIndicatorsIfReady() {
+        guard isRunning, readySeen, !hasSeededIndicators else { return }
+        hasSeededIndicators = true
+        for spec in configuration.initialIndicators { enqueue(.addIndicator(spec)) }
     }
 
     /// Resends an automatic theme after the system appearance changes.
@@ -164,6 +249,7 @@ public final class ChartController {
     // MARK: - Commands
 
     @ObservationIgnored private var isRunning = false
+    @ObservationIgnored private var readySeen = false
 
     private func marketDidChange() {
         send(.setMarket(symbol, timeframe, force: false))
@@ -195,6 +281,10 @@ public final class ChartController {
 
     private func send(_ command: EngineCommand) {
         guard isRunning, !isApplyingEngineEvent else { return }
+        enqueue(command)
+    }
+
+    private func enqueue(_ command: EngineCommand) {
         pendingCommands += 1
         commandContinuation.yield(command)
     }
@@ -218,7 +308,11 @@ public final class ChartController {
             handledEvents += 1
         }
         switch event {
-        case .ready, .loaded: phase = .ready
+        case .ready:
+            phase = .ready
+            readySeen = true
+            seedInitialIndicatorsIfReady()
+        case .loaded(let barCount): phase = barCount > 0 ? .ready : .noData
         case .loading: phase = .loading
         case .noData: phase = .noData
         case .failed(let error): phase = .failed(error)
@@ -226,7 +320,7 @@ public final class ChartController {
             self.symbol = symbol
             self.timeframe = timeframe
         case .seriesStyleChanged(let style): seriesStyle = style
-        case .stateChanged: break
+        case .stateChanged: scheduleSave()
         case .share(let item): configuration.share(item)
         case .indicatorsChanged(let list): indicatorList = list
         case .drawingsChanged(let list): drawingList = list
