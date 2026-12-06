@@ -93,4 +93,7 @@ enum EngineEvent: Sendable {
     case drawingToolChanged(DrawingTool?)
     case panesChanged([Pane])
     case visibleRangeChanged(DateInterval?)
+    case crosshair(Crosshair?)
+    case tap(ChartTap)
+    case dataSourceFailed(DataSourceFailure)
 }

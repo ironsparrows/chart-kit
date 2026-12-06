@@ -42,6 +42,10 @@ public final class ChartController {
     /// The chart's scroll and zoom.
     public var viewport: ChartViewport { ChartViewport(controller: self) }
 
+    @ObservationIgnored private let crosshairBroadcast = EventBroadcast<Crosshair?>()
+    @ObservationIgnored private let tapBroadcast = EventBroadcast<ChartTap>()
+    @ObservationIgnored private let failureBroadcast = EventBroadcast<DataSourceFailure>()
+
     private(set) var indicatorList: [Indicator] = []
     private(set) var drawingList: [Drawing] = []
     private(set) var activeDrawingTool: DrawingTool?
@@ -121,7 +125,21 @@ public final class ChartController {
         tasks.forEach { $0.cancel() }
         saveTask?.cancel()
         commandContinuation.finish()
+        crosshairBroadcast.finish()
+        tapBroadcast.finish()
+        failureBroadcast.finish()
     }
+
+    // MARK: - Streams
+
+    /// The crosshair's position each time it moves; `nil` when it leaves the chart.
+    public func crosshairMoves() -> AsyncStream<Crosshair?> { crosshairBroadcast.stream() }
+
+    /// Each tap on the chart.
+    public func taps() -> AsyncStream<ChartTap> { tapBroadcast.stream() }
+
+    /// Each failure of a data source to deliver bars.
+    public func dataSourceErrors() -> AsyncStream<DataSourceFailure> { failureBroadcast.stream() }
 
     // MARK: - Running
 
@@ -364,6 +382,9 @@ public final class ChartController {
         case .drawingToolChanged(let tool): activeDrawingTool = tool
         case .panesChanged(let list): paneList = list
         case .visibleRangeChanged(let range): visibleRange = range
+        case .crosshair(let crosshair): crosshairBroadcast.yield(crosshair)
+        case .tap(let tap): tapBroadcast.yield(tap)
+        case .dataSourceFailed(let failure): failureBroadcast.yield(failure)
         }
     }
 }
