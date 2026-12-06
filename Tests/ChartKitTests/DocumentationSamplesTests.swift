@@ -103,9 +103,11 @@ struct TimeframePicker: View {
 /// Keeps the snapshot in memory, which suits previews and tests.
 actor MemoryStateStore: ChartStateStore {
     private var snapshot: ChartSnapshot?
+    private var backup: ChartSnapshot?
 
     func load() async throws -> ChartSnapshot? { snapshot }
     func save(_ snapshot: ChartSnapshot) async throws { self.snapshot = snapshot }
+    func backUp() async throws { backup = snapshot }
 }
 
 @Suite("Documentation samples")

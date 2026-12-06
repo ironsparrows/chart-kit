@@ -46,12 +46,12 @@ Access is as narrow as it can be: `public` only for app API, internal for everyt
 
 `ChartEngine` is an internal, main-actor protocol. Everything Vela-specific sits behind it, so a second engine would be new code under `Engine/` with no change to the public API.
 
-- `start(_ setup: EngineSetup)` shows the first frame. `EngineSetup` carries the sources, the market, the style, the resolved theme, the configuration and the snapshot to restore, if any.
+- `start(_ setup: EngineSetup)` shows the first frame and returns whether it restored the snapshot. `EngineSetup` carries the sources, the market, the style, the resolved theme, the configuration and the snapshot to restore, if any.
 - `perform(_ command: EngineCommand) -> EngineReply` runs one command: one `EngineCommand` case per operation, and an `EngineReply` of nothing, an id, the indicator catalog, a snapshot or an image.
 - `events` is one `AsyncStream<EngineEvent>` for the engine's whole life, with one case per report: phase changes, market and style changes, the indicator, drawing and pane lists, the visible range, crosshair moves, taps, share requests, state changes and data source failures.
 - `stop()` tears the chart down; `name` is written into every snapshot, and `platformView` is the view `ChartView` hosts.
 
-The controller sends commands through one queue, so they run in the order they were sent. Setting a property sends one command, except while the controller applies an engine event, so a change made in the chart is never echoed back. The controller folds events into its state, saves a snapshot one second after the last `stateChanged` event, and adds `initialIndicators` once the first `ready` arrives on a chart that restored nothing. Controller tests run against `RecordingEngine`, which records commands and replays events, so they need no WebKit.
+The controller sends commands through one queue, so they run in the order they were sent. Setting a property sends one command, except while the controller applies an engine event, so a change made in the chart is never echoed back. The controller folds events into its state, saves a snapshot one second after the last `stateChanged` event, and adds `initialIndicators` once the first `ready` arrives on a chart that restored nothing. A stored snapshot the chart cannot restore, because the store cannot read it, it fails validation or the engine cannot apply it, is never lost: the controller starts fresh, has the store copy it aside with `ChartStateStore.backUp()` before its first save, and saves nothing during that run when the copy fails. Controller tests run against `RecordingEngine`, which records commands and replays events, so they need no WebKit.
 
 ## The web view
 
@@ -84,6 +84,8 @@ The controller sends commands through one queue, so they run in the order they w
 4. turns on `chart.drawings.setClearOnSymbolChange(true)`, applies the price style and attaches its event listeners;
 5. restores the snapshot, if any. A document that fails to restore is reported as a `jsError` and the start goes on without it, so a bad saved state cannot fail every launch;
 6. registers one provider per source with `chart.data.registerProvider(name, provider)`, which starts the waiting load. A restored chart therefore asks for its restored market first.
+
+`start` replies `{"restored": true}` when it restored the snapshot, and `{"restored": false}` without one or when the snapshot failed to restore, which tells the controller to start fresh and keep the stored snapshot.
 
 ### Operations
 
@@ -196,7 +198,8 @@ A symbol's `iconURL` reaches the page as `chartkit://icons/<hash>`, the SHA-256 
 1. Run `Scripts/build-vela-bundle.sh <version>`. It installs the exact version with `--ignore-scripts`, bundles Vela's core and workspace with esbuild into `Web/vela-bundle.min.js`, runs the licence guard, rewrites `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and records the version in `Web/VERSION`.
 2. Run `node Scripts/vela-bundle/check-licenses.mjs Scripts/vela-bundle/meta.json` and review the diff. It fails on Vela's AGPL scripting packages, on Vela Pro, and on any licence other than MIT, Apache-2.0, ISC, BSD-2-Clause or BSD-3-Clause; when it passes, it writes `THIRD_PARTY_NOTICES.md` and `LICENSES/` again from the installed packages.
 3. Walk the checklist below against the new version's changelog and source, then run `swift test`: the engine tests in `Tests/ChartKitTests/Vela/` run the real bundle and fail when one of these behaviours changes.
-4. Update the version in `README.md` and the DocC `Licensing` article.
+4. Check that a previous snapshot still restores. `Tests/ChartKitTests/Fixtures/vela-0.11.1-snapshot.json` is a chart Vela 0.11.1 saved, with two symbols, indicators and drawings, and the engine test `a snapshot Vela 0.11.1 saved still restores` restores it. When it fails, every user's saved chart would start fresh after the update, so make the bridge read the old document first. Then commit a fixture saved by the new version beside it, with its own test.
+5. Update the version in `README.md` and the DocC `Licensing` article.
 
 The bridge depends on these parts of Vela:
 

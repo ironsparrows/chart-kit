@@ -94,7 +94,8 @@ final class VelaEngine: ChartEngine {
 
     // MARK: - Lifetime
 
-    func start(_ setup: EngineSetup) async throws(ChartError) {
+    @discardableResult
+    func start(_ setup: EngineSetup) async throws(ChartError) -> Bool {
         sources = setup.sources
         openURL = setup.configuration.openURL
         var setup = setup
@@ -104,7 +105,10 @@ final class VelaEngine: ChartEngine {
         latestStart += 1
         let id = latestStart
         lifecycle = .starting(id: id, pageLoaded: false, restart: nil)
-        try await Self.launch(setup, start: id, restartedAt: nil, host: host) { [weak self] in self }
+        let restored = try await Self.launch(setup, start: id, restartedAt: nil, host: host) { [weak self] in self }
+        // A restart after the web content process dies must not try a snapshot the chart could not apply.
+        if !restored, lastState == setup.snapshot { lastState = nil }
+        return restored
     }
 
     func stop() {
@@ -121,22 +125,33 @@ final class VelaEngine: ChartEngine {
         sourceCalls = [:]
     }
 
-    /// Loads the page and starts the chart with `setup` as start `id`. Holds the engine only between steps, so
-    /// releasing it during a restart frees it.
+    /// Loads the page and starts the chart with `setup` as start `id`, and returns whether the page restored
+    /// `setup.snapshot`. Holds the engine only between steps, so releasing it during a restart frees it.
     ///
     /// Throws when the start fails, or when a stop, a later start or the end of the web content process overtook
     /// it; the end of the web content process throws `ChartError.Code.webContentFailed`.
     private static func launch(
         _ setup: EngineSetup, start id: Int, restartedAt: ContinuousClock.Instant?, host: WebViewHost,
         engine: () -> VelaEngine?
-    ) async throws(ChartError) {
+    ) async throws(ChartError) -> Bool {
         do {
             try await host.load()
             try current(engine()).pageLoaded(start: id)
-            _ = try await host.call(.start, json: VelaBridge.startJSON(setup, session: id, debug: isDebug))
+            let reply = try await host.call(.start, json: VelaBridge.startJSON(setup, session: id, debug: isDebug))
+            let restored = try restored(by: reply)
             try current(engine()).show(setup, start: id, restartedAt: restartedAt)
+            return restored
         } catch {
             throw engine()?.failStart(id, with: error) ?? error
+        }
+    }
+
+    /// Whether the page restored its snapshot, read from its `reply` to `chartkit.start`.
+    private static func restored(by reply: String?) throws(ChartError) -> Bool {
+        do {
+            return try VelaBridge.decodeStartReply(reply)
+        } catch {
+            throw ChartError(code: .engine, message: "The chart's reply to its start is malformed: \(error)")
         }
     }
 
@@ -211,7 +226,7 @@ final class VelaEngine: ChartEngine {
         continuation.yield(.loading)
         let task = Task { [host, continuation] in
             do throws(ChartError) {
-                try await Self.launch(setup, start: id, restartedAt: restartedAt, host: host, engine: engine)
+                _ = try await Self.launch(setup, start: id, restartedAt: restartedAt, host: host, engine: engine)
             } catch {
                 guard !Task.isCancelled else { return }
                 continuation.yield(.failed(error))

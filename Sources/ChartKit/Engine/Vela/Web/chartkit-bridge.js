@@ -740,7 +740,7 @@
     post,
 
     // Builds the single-chart workspace from the options Swift sends, restores the snapshot it carries, if any,
-    // and then registers the sources.
+    // and then registers the sources. Replies whether the snapshot was restored.
     start(payload) {
       const options = JSON.parse(payload);
       session = options.session;
@@ -777,10 +777,12 @@
       applyPriceStyle(options);
       forwardEvents();
       followHistory();
+      let restored = false;
       if (options.snapshot !== undefined) {
         // A saved state that cannot be restored must not keep the chart from starting, launch after launch.
         try {
           applySnapshot(options.snapshot);
+          restored = true;
         } catch (error) {
           reportScriptError(`The saved chart state was not restored: ${String(error)}`);
         }
@@ -792,7 +794,7 @@
         window.chartkit.debug = { workspace, subscriptions };
         debugOperations = { debugLastBar, debugBarCount, debugClickScreenshot };
       }
-      return null;
+      return JSON.stringify({ restored });
     },
 
     // Runs one operation and resolves with its reply as JSON, or null, once the chart has applied it.

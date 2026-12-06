@@ -1,0 +1,323 @@
+{
+  "document" : {
+    "drawingsBySymbol" : {
+      "MEM:A" : {
+        "drawings" : [
+          {
+            "anchors" : [
+              {
+                "price" : 125,
+                "time" : 1767153600000
+              }
+            ],
+            "createdAt" : 1796572938640,
+            "id" : "dw-1",
+            "locked" : false,
+            "paneId" : "price",
+            "style" : {
+              "lineColor" : "#38c0fd",
+              "lineStyle" : "dashed",
+              "lineWidth" : 2
+            },
+            "type" : "hline",
+            "visible" : true,
+            "zIndex" : -0.5
+          }
+        ],
+        "version" : 1
+      },
+      "MEM:B" : {
+        "drawings" : [
+          {
+            "anchors" : [
+              {
+                "price" : 120,
+                "time" : 1767045600000
+              },
+              {
+                "price" : 130,
+                "time" : 1767189600000
+              }
+            ],
+            "createdAt" : 1796572938672,
+            "id" : "dw-1",
+            "locked" : false,
+            "paneId" : "price",
+            "style" : {
+              "lineColor" : "#38c0fd",
+              "lineStyle" : "solid",
+              "lineWidth" : 2
+            },
+            "type" : "trendline",
+            "visible" : true,
+            "zIndex" : -0.5
+          },
+          {
+            "anchors" : [
+              {
+                "price" : 95,
+                "time" : 1766865600000
+              },
+              {
+                "price" : 105,
+                "time" : 1767009600000
+              }
+            ],
+            "createdAt" : 1796572938674,
+            "id" : "dw-2",
+            "locked" : false,
+            "paneId" : "price",
+            "props" : {
+              "midStyle" : "dashed",
+              "midline" : false
+            },
+            "style" : {
+              "fillColor" : "#38c0fd26",
+              "lineColor" : "#38c0fd",
+              "lineStyle" : "solid",
+              "lineWidth" : 1
+            },
+            "type" : "box",
+            "visible" : true,
+            "zIndex" : -0.5
+          }
+        ],
+        "version" : 1
+      }
+    },
+    "theme" : "light",
+    "workspace" : {
+      "activeCellId" : "c1",
+      "charts" : [
+        {
+          "drawings" : {
+            "drawings" : [
+              {
+                "anchors" : [
+                  {
+                    "price" : 120,
+                    "time" : 1767045600000
+                  },
+                  {
+                    "price" : 130,
+                    "time" : 1767189600000
+                  }
+                ],
+                "createdAt" : 1796572938672,
+                "id" : "dw-1",
+                "locked" : false,
+                "paneId" : "price",
+                "style" : {
+                  "lineColor" : "#38c0fd",
+                  "lineStyle" : "solid",
+                  "lineWidth" : 2
+                },
+                "type" : "trendline",
+                "visible" : true,
+                "zIndex" : -0.5
+              },
+              {
+                "anchors" : [
+                  {
+                    "price" : 95,
+                    "time" : 1766865600000
+                  },
+                  {
+                    "price" : 105,
+                    "time" : 1767009600000
+                  }
+                ],
+                "createdAt" : 1796572938674,
+                "id" : "dw-2",
+                "locked" : false,
+                "paneId" : "price",
+                "props" : {
+                  "midStyle" : "dashed",
+                  "midline" : false
+                },
+                "style" : {
+                  "fillColor" : "#38c0fd26",
+                  "lineColor" : "#38c0fd",
+                  "lineStyle" : "solid",
+                  "lineWidth" : 1
+                },
+                "type" : "box",
+                "visible" : true,
+                "zIndex" : -0.5
+              }
+            ],
+            "version" : 1
+          },
+          "id" : "c1",
+          "indicatorTitles" : true,
+          "indicatorValues" : true,
+          "indicators" : {
+            "manifest" : [
+
+            ],
+            "natives" : [
+              "volume",
+              "rsi",
+              "sma"
+            ]
+          },
+          "priceStyle" : "line",
+          "provider" : "mem",
+          "rendererConfig" : {
+            "animations" : {
+              "autoscale" : true,
+              "intro" : true,
+              "pan" : true,
+              "zoom" : true
+            },
+            "area" : {
+              "bottomColor" : "rgba(59,130,246,0.02)",
+              "lineColor" : "#3b82f6",
+              "topColor" : "rgba(59,130,246,0.28)",
+              "width" : 2
+            },
+            "bars" : {
+              "downColor" : "#f23645",
+              "upColor" : "#089981"
+            },
+            "baseline" : {
+              "baselineLevel" : 50,
+              "bottomFillColor" : "rgba(242,54,69,0.25)",
+              "bottomFillColor2" : "rgba(242,54,69,0.05)",
+              "bottomLineColor" : "#f23645",
+              "topFillColor" : "rgba(8,153,129,0.25)",
+              "topFillColor2" : "rgba(8,153,129,0.05)",
+              "topLineColor" : "#089981",
+              "width" : 2
+            },
+            "candles" : {
+              "bodyVisible" : true,
+              "borderDownColor" : "#f23645",
+              "borderUpColor" : "#089981",
+              "borderVisible" : false,
+              "downColor" : "#f23645",
+              "upColor" : "#089981",
+              "wickDownColor" : "#f23645",
+              "wickUpColor" : "#089981",
+              "wickVisible" : true
+            },
+            "chartTypes" : {
+
+            },
+            "columns" : {
+              "downColor" : "rgba(242,54,69,0.5)",
+              "upColor" : "rgba(8,153,129,0.5)"
+            },
+            "crosshair" : {
+              "color" : "#9aa0ad",
+              "labelBackground" : "#595959",
+              "opacity" : 0.4,
+              "style" : "dashed",
+              "width" : 1
+            },
+            "grid" : {
+              "horzLines" : {
+                "color" : "#cccccc",
+                "visible" : true
+              },
+              "vertLines" : {
+                "color" : "#cccccc",
+                "visible" : true
+              }
+            },
+            "layout" : {
+              "background" : "#ffffff",
+              "fontFamily" : "sans-serif",
+              "fontSize" : 11,
+              "textColor" : "#1e293b"
+            },
+            "line" : {
+              "color" : "#3b82f6",
+              "width" : 2
+            },
+            "margins" : {
+              "bottom" : 10,
+              "right" : 10,
+              "top" : 10
+            },
+            "marks" : {
+              "groups" : {
+
+              },
+              "visible" : true
+            },
+            "panes" : {
+              "separatorColor" : "#d4dae3"
+            },
+            "priceScale" : {
+              "animateLastPrice" : false,
+              "borderColor" : "#d4dae3",
+              "countdown" : true,
+              "currentPriceLine" : true,
+              "freePan" : false,
+              "indicatorNameLabels" : false,
+              "indicatorValueLabels" : true,
+              "invert" : false,
+              "labelsVisible" : true,
+              "log" : false,
+              "mode" : "price",
+              "priceLabel" : true,
+              "priceOnly" : false
+            },
+            "series" : {
+              "baseline" : null,
+              "spacing" : 1,
+              "style" : "line"
+            },
+            "sessions" : {
+              "extendedColor" : "rgba(41,98,255,0.08)",
+              "overnightColor" : "rgba(147,51,234,0.08)",
+              "postmarketColor" : "rgba(41,98,255,0.08)",
+              "premarketColor" : "rgba(255,152,0,0.08)"
+            },
+            "stacking" : {
+              "candles" : 0,
+              "series" : {
+                "native-1" : -1,
+                "native-2" : -2,
+                "native-3" : -3
+              }
+            },
+            "timeScale" : {
+              "timezone" : "Europe/Athens"
+            },
+            "trades" : {
+              "exitColor" : "#d500f9",
+              "labels" : true,
+              "longColor" : "#2962ff",
+              "qty" : true,
+              "shortColor" : "#f23645",
+              "visible" : true
+            },
+            "version" : 1
+          },
+          "replayWatermark" : true,
+          "statuslineParts" : {
+            "change" : true,
+            "logo" : true,
+            "market" : true,
+            "name" : true,
+            "ohlc" : true
+          },
+          "symbol" : "MEM:B",
+          "timeframe" : "240",
+          "watermark" : true
+        }
+      ],
+      "layout" : "1",
+      "sync" : {
+
+      },
+      "timezone" : "Europe/Athens",
+      "version" : 1
+    }
+  },
+  "engine" : "vela",
+  "engineVersion" : "0.11.1",
+  "format" : 1
+}

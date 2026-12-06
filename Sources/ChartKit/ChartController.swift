@@ -28,6 +28,10 @@ public final class ChartController {
     /// Where the chart is in loading its data.
     public private(set) var phase: ChartPhase = .starting
     /// Whether the chart started from a snapshot found in the configured state store.
+    ///
+    /// A saved snapshot the chart cannot restore leaves this `false`: the chart starts fresh with
+    /// `ChartConfiguration.initialIndicators`, and the store keeps a copy of that snapshot through
+    /// `ChartStateStore.backUp()` before the chart saves over it.
     public private(set) var restoredFromStore = false
 
     /// The indicators on the chart.
@@ -60,7 +64,11 @@ public final class ChartController {
     /// Where the controller is in its life.
     @ObservationIgnored private var lifecycle = Lifecycle.stopped(.awaitingReady)
     @ObservationIgnored private var lastSnapshot: ChartSnapshot?
-    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// The save scheduled after the latest state change.
+    @ObservationIgnored private(set) var saveTask: Task<Void, Never>?
+    /// The store's copy of a saved snapshot this chart could not restore, which saves wait for. It ends in `false`
+    /// when the copy failed, and then the chart saves nothing.
+    @ObservationIgnored private var storeBackup: Task<Bool, Never>?
     /// How long the chart waits after the last state change before saving.
     @ObservationIgnored var saveDelay: Duration = .seconds(1)
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
@@ -160,6 +168,7 @@ public final class ChartController {
         guard case .stopped(let initialIndicators) = lifecycle else { return }
         lifecycle = .booting(initialIndicators)
         var loaded: ChartSnapshot?
+        var isUnusable = false
         if let store = configuration.stateStore {
             do {
                 loaded = try await store.load()
@@ -167,11 +176,17 @@ public final class ChartController {
             } catch {
                 logger.error("Ignoring saved chart state: \(String(describing: error))")
                 loaded = nil
+                isUnusable = true
             }
         }
-        restoredFromStore = loaded != nil
-        if loaded != nil { lifecycle.initialIndicators = .settled }
-        await boot(snapshot: loaded)
+        guard let restored = await boot(snapshot: loaded) else { return }
+        restoredFromStore = restored
+        if restored {
+            lifecycle.initialIndicators = .settled
+        } else if loaded != nil || isUnusable {
+            backUpStoredState()
+        }
+        seedInitialIndicatorsIfReady()
     }
 
     /// Starts the engine and loads the chart's web content without waiting for a view, so the first frame
@@ -200,9 +215,13 @@ public final class ChartController {
         engine.stop()
         phase = .starting
         await boot(snapshot: lastSnapshot)
+        seedInitialIndicatorsIfReady()
     }
 
-    private func boot(snapshot: ChartSnapshot?) async {
+    /// Starts the engine on the current state and `snapshot`, and drains the queue once it runs. Returns whether the
+    /// engine restored `snapshot`, or `nil` when the start failed.
+    @discardableResult
+    private func boot(snapshot: ChartSnapshot?) async -> Bool? {
         lastSnapshot = snapshot
         if eventsTask == nil {
             let events = engine.events
@@ -216,14 +235,17 @@ public final class ChartController {
         let setup = EngineSetup(
             sources: dataSources, symbol: symbol, timeframe: timeframe, seriesStyle: seriesStyle,
             theme: theme.resolved(isDark: isDark), configuration: configuration, snapshot: snapshot)
+        let restored: Bool
         do throws(ChartError) {
-            try await engine.start(setup)
+            restored = try await engine.start(setup)
         } catch {
             phase = .failed(error)
             resetQueue()
             lifecycle = .stopped(lifecycle.initialIndicators)
-            return
+            return nil
         }
+        // A snapshot the engine could not apply would fail a reload too.
+        if !restored, lastSnapshot == snapshot { lastSnapshot = nil }
         let commands = commands
         let generation = queueGeneration
         let engine = engine
@@ -239,7 +261,7 @@ public final class ChartController {
             }
         }
         lifecycle = .running(lifecycle.initialIndicators)
-        seedInitialIndicatorsIfReady()
+        return restored
     }
 
     // MARK: - State
@@ -292,9 +314,25 @@ public final class ChartController {
                 let snapshot = try await snapshot()
                 guard !Task.isCancelled else { return }
                 lastSnapshot = snapshot
+                if let storeBackup, await !storeBackup.value { return }
                 try await configuration.stateStore?.save(snapshot)
             } catch {
                 logger.error("Saving chart state failed: \(String(describing: error))")
+            }
+        }
+    }
+
+    /// Has the store keep a copy of the saved snapshot this chart could not restore, before any save replaces it.
+    private func backUpStoredState() {
+        guard let store = configuration.stateStore else { return }
+        let logger = logger
+        storeBackup = Task {
+            do {
+                try await store.backUp()
+                return true
+            } catch {
+                logger.error("Copying the unrestored chart state failed; nothing is saved: \(String(describing: error))")
+                return false
             }
         }
     }

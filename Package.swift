@@ -31,6 +31,7 @@ let package = Package(
                 "ChartKit",
                 .product(name: "InlineSnapshotTesting", package: "swift-snapshot-testing"),
             ],
+            resources: [.copy("Fixtures")],
             swiftSettings: swiftSettings
         ),
     ]

@@ -22,6 +22,13 @@ public struct UserDefaultsChartStateStore: ChartStateStore {
         defaults.set(try JSONEncoder().encode(snapshot), forKey: key)
     }
 
+    /// Copies the saved data to the key with `.bak` appended, such as `chart.bak`, replacing an earlier copy. Does
+    /// nothing when the key is unset.
+    public func backUp() async throws {
+        guard let data = defaults.data(forKey: key) else { return }
+        defaults.set(data, forKey: "\(key).bak")
+    }
+
     private var defaults: UserDefaults {
         suiteName.flatMap(UserDefaults.init(suiteName:)) ?? .standard
     }

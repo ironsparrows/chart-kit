@@ -48,17 +48,79 @@ extension ChartControllerTests {
             let (controller, engine) = await ChartControllerTests.started(
                 configuration: ChartConfiguration(stateStore: store))
             controller.saveDelay = .milliseconds(20)
-            engine.replies = []
             for _ in 0..<5 { engine.emit(.stateChanged) }
             await engine.settle()
-            try await until { engine.commands.contains(.snapshot) }
-            let deadline = ContinuousClock.now + .seconds(5)
-            while await store.saves.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-            // Long enough for a second save, had the burst scheduled one.
-            try await Task.sleep(for: .milliseconds(100))
+            // Each change replaces the save the one before it scheduled, so the last save is the only one.
+            await controller.saveTask?.value
             await engine.settle()
             #expect(engine.commands.filter { $0 == .snapshot }.count == 1)
-            #expect(await store.saves.count == 1)
+            #expect(await store.calls == [.save])
+        }
+
+        /// A saved state the chart cannot restore, by where it fails.
+        enum Unrestorable: CaseIterable, Sendable {
+            /// The engine cannot apply it.
+            case inTheEngine
+            /// Another engine wrote it.
+            case fromAnotherEngine
+            /// The store cannot read it.
+            case inTheStore
+        }
+
+        @Test(arguments: Unrestorable.allCases)
+        func `a saved state the chart cannot restore starts it fresh and is kept before the first save`(
+            state: Unrestorable
+        ) async throws {
+            struct Unreadable: Error {}
+            let other = ChartSnapshot(engine: "other", engineVersion: "1", document: .null)
+            let store =
+                switch state {
+                case .inTheEngine: InMemoryStateStore(stored: Self.saved)
+                case .fromAnotherEngine: InMemoryStateStore(stored: other)
+                case .inTheStore: InMemoryStateStore(stored: Self.saved, loadError: Unreadable())
+                }
+            let engine = RecordingEngine()
+            engine.restoresSnapshot = false
+            let (controller, _) = await ChartControllerTests.started(
+                engine: engine, configuration: ChartConfiguration(initialIndicators: [.rsi()], stateStore: store),
+                clearing: false)
+            controller.saveDelay = .zero
+            #expect(!controller.restoredFromStore)
+
+            engine.emit(.ready)
+            engine.emit(.stateChanged)
+            await engine.settle()
+            await controller.saveTask?.value
+            #expect(engine.commands == [.addIndicator(.rsi()), .snapshot])
+            #expect(await store.calls == [.backUp, .save])
+            #expect(await store.backup == (state == .fromAnotherEngine ? other : Self.saved))
+        }
+
+        @Test func `a failed backup keeps the chart from saving over the saved state`() async {
+            struct Full: Error {}
+            let store = InMemoryStateStore(stored: Self.saved, backUpError: Full())
+            let engine = RecordingEngine()
+            engine.restoresSnapshot = false
+            let (controller, _) = await ChartControllerTests.started(
+                engine: engine, configuration: ChartConfiguration(stateStore: store))
+            controller.saveDelay = .zero
+
+            engine.emit(.stateChanged)
+            await engine.settle()
+            await controller.saveTask?.value
+            #expect(engine.commands == [.snapshot])
+            #expect(await store.calls == [.backUp])
+            #expect(await store.stored == Self.saved)
+        }
+
+        @Test func `a reload does not retry a snapshot the engine could not restore`() async {
+            let engine = RecordingEngine()
+            engine.restoresSnapshot = false
+            let (controller, _) = await ChartControllerTests.started(
+                engine: engine, configuration: ChartConfiguration(stateStore: InMemoryStateStore(stored: Self.saved)))
+            engine.performError = ChartError(code: .engine, message: "busy")
+            await controller.reload()
+            #expect(engine.setup?.snapshot == nil)
         }
 
         @Test func `a snapshot from another engine is refused`() async {

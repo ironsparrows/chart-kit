@@ -20,8 +20,10 @@ protocol ChartEngine: AnyObject {
     /// One stream serves the engine's whole life, across `stop` and a later `start`: the controller reads it once
     /// and stops only when it is released.
     var events: AsyncStream<EngineEvent> { get }
-    /// Loads the chart and shows `setup`.
-    func start(_ setup: EngineSetup) async throws(ChartError)
+    /// Loads the chart and shows `setup`, and returns whether it restored `setup.snapshot`: `false` without one, or
+    /// when the chart could not apply it and started without it.
+    @discardableResult
+    func start(_ setup: EngineSetup) async throws(ChartError) -> Bool
     /// Tears the chart down.
     func stop()
     /// Runs one command and returns its reply.

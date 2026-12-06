@@ -224,6 +224,16 @@ struct VelaBridgeTests {
         }
     }
 
+    @Test(arguments: [(#"{"restored":true}"#, true), (#"{"restored":false}"#, false)])
+    func `the start reply says whether the snapshot was restored`(json: String, restored: Bool) throws {
+        #expect(try VelaBridge.decodeStartReply(json) == restored)
+    }
+
+    @Test(arguments: [nil, "null", "{}", #"{"restored":"yes"}"#])
+    func `a start reply without the restore result is rejected`(json: String?) {
+        #expect(throws: DecodingError.self) { try VelaBridge.decodeStartReply(json) }
+    }
+
     @Test func `a custom theme becomes Vela's theme object`() throws {
         let white = ChartColor(hex: 0xFFFFFF), black = ChartColor(hex: 0x000000)
         let colors = ChartTheme.Colors(

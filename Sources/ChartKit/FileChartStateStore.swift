@@ -21,4 +21,11 @@ public struct FileChartStateStore: ChartStateStore {
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
     }
+
+    /// Copies the file to the same path with `.bak` appended, such as `main.json.bak`, replacing an earlier copy.
+    /// Does nothing when the file does not exist.
+    public func backUp() async throws {
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return }
+        try Data(contentsOf: url).write(to: url.appendingPathExtension("bak"), options: .atomic)
+    }
 }

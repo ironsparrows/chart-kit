@@ -126,7 +126,7 @@ There is also a chart settings panel and an object tree. The top bar leaves out 
 
 ## Saving state
 
-Give the configuration a `stateStore` and the chart saves itself shortly after each change, then restores that state on the next launch: symbol, timeframe, style, colors, indicators, panes and the drawings of every symbol. ChartKit ships `.file(at:)` and `.userDefaults(key:)`, and any type that conforms to `ChartStateStore` works. `initialIndicators` are added only when there was nothing to restore. To save and restore by hand, call `chart.snapshot()` and `chart.restore(_:)`; a `ChartSnapshot` is `Codable`.
+Give the configuration a `stateStore` and the chart saves itself shortly after each change, then restores that state on the next launch: symbol, timeframe, style, colors, indicators, panes and the drawings of every symbol. ChartKit ships `.file(at:)` and `.userDefaults(key:)`, and any type that conforms to `ChartStateStore` works. `initialIndicators` are added only when the chart restored nothing. A saved state the chart cannot restore, such as one an older Vela wrote, is not lost: the store's `backUp()` keeps a copy before the chart saves over it, at the same path or key with `.bak` appended. To save and restore by hand, call `chart.snapshot()` and `chart.restore(_:)`; a `ChartSnapshot` is `Codable`.
 
 ## Demo app
 

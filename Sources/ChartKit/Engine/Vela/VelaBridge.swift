@@ -177,6 +177,14 @@ enum VelaBridge {
                 snapshot: setup.snapshot?.document, session: session, debug: debug))
     }
 
+    /// Whether the start restored the snapshot it was given, read from what `chartkit.start` returned.
+    ///
+    /// Throws `DecodingError` when the reply is missing or malformed.
+    static func decodeStartReply(_ json: String?) throws -> Bool {
+        guard let json else { throw corrupted("The chart sent no reply to its start.") }
+        return try JSONDecoder().decode(StartReply.self, from: Data(json.utf8)).restored
+    }
+
     /// The `chartkit.perform` payload that runs `command`.
     ///
     /// Throws `ChartError.Code.unsupported` for a command holding a number that is not finite.
@@ -804,6 +812,11 @@ private struct StartPayload: Encodable {
     /// The id of the start, which the page stamps on every message it posts.
     let session: Int
     let debug: Bool
+}
+
+/// The reply of `chartkit.start`: whether the snapshot it was given was restored, `false` without one.
+private struct StartReply: Decodable {
+    let restored: Bool
 }
 
 /// A built-in theme by name, or Vela's object of seven colors and a font.

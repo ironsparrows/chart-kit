@@ -24,6 +24,8 @@ final class RecordingEngine: ChartEngine {
     /// What a `.snapshot` command returns when no scripted reply is queued.
     var snapshotReply = ChartSnapshot(engine: "vela", engineVersion: "test", document: .null)
     var startError: ChartError?
+    /// Whether `start` reports that it restored the snapshot it was given.
+    var restoresSnapshot = true
     /// While true, `start` suspends until `releaseStart()`.
     var holdsStart = false
     private var startGate: CheckedContinuation<Void, Never>?
@@ -38,11 +40,12 @@ final class RecordingEngine: ChartEngine {
         (events, continuation) = AsyncStream.makeStream()
     }
 
-    func start(_ setup: EngineSetup) async throws(ChartError) {
+    func start(_ setup: EngineSetup) async throws(ChartError) -> Bool {
         self.setup = setup
         startCount += 1
         if holdsStart { await withCheckedContinuation { startGate = $0 } }
         if let startError { throw startError }
+        return setup.snapshot != nil && restoresSnapshot
     }
 
     func releaseStart() {

@@ -275,14 +275,39 @@ extension VelaEngineTests {
         JSONValue.null, .string("corrupt"), .object(["workspace": .null]),
         .object(["workspace": .object(["version": .number(1)]), "theme": .number(42)]),
     ])
-    func `a malformed saved snapshot leaves the chart on its own market`(document: JSONValue) async throws {
+    func `a malformed saved snapshot starts a fresh chart on its own market and is kept`(document: JSONValue) async throws {
         let source = MemorySource(name: "mem", bars: .hourly(count: 300))
         let stored = ChartSnapshot(engine: VelaEngine.name, engineVersion: VelaEngine.version, document: document)
+        let store = InMemoryStateStore(stored: stored)
         let controller = try await stateChart(
-            source, symbol: "MEM:A", configuration: ChartConfiguration(stateStore: InMemoryStateStore(stored: stored)))
+            source, symbol: "MEM:A", configuration: ChartConfiguration(initialIndicators: [.rsi()], stateStore: store))
         #expect(controller.symbol == "MEM:A")
+        #expect(!controller.restoredFromStore)
         #expect(source.requests.first?.symbol == "MEM:A")
         #expect((controller.engine as? VelaEngine)?.debugScriptErrors.count == 1)
+        try await until { controller.indicators.all.contains { $0.kind == .rsi } }
+        try await until { await store.backup == stored }
+    }
+
+    @Test func `a snapshot Vela 0.11.1 saved still restores`() async throws {
+        let url = try #require(
+            Bundle.module.url(forResource: "vela-0.11.1-snapshot", withExtension: "json", subdirectory: "Fixtures"))
+        let saved = try JSONDecoder().decode(ChartSnapshot.self, from: Data(contentsOf: url))
+        let bars = [Bar].hourly(count: 300, ending: Date(timeIntervalSince1970: 1_767_222_000))
+        let controller = try await stateChart(
+            MemorySource(name: "mem", bars: bars), symbol: "MEM:C",
+            configuration: ChartConfiguration(stateStore: InMemoryStateStore(stored: saved)))
+        #expect(controller.restoredFromStore)
+        try await until {
+            controller.symbol == "MEM:B" && controller.timeframe == .fourHours && controller.seriesStyle == .line
+                && controller.indicators.all.map(\.kind) == [.volume, .rsi, .sma]
+                && controller.drawings.all.map(\.tool) == [.trendLine, .rectangle]
+        }
+        #expect(controller.indicators.all.last?.inputs["length"] == .int(20))
+
+        controller.symbol = "MEM:A"
+        try await until { controller.drawings.all.map(\.tool) == [.horizontalLine] }
+        #expect(controller.drawings.all.first?.anchors == [ChartPoint(time: bars[280].time, price: 125)])
     }
 
     @Test func `a web content process that dies after the restart spacing restarts again`() async throws {
