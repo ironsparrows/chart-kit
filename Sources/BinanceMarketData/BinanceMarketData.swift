@@ -25,7 +25,7 @@ public struct BinanceMarketData: MarketDataSource {
         public static let usdMarginedFutures = Market(
             restBase: URL(string: "https://fapi.binance.com/fapi/v1")!,
             fallbackBase: nil,
-            streamBase: "wss://fstream.binance.com/ws",
+            streamBase: "wss://fstream.binance.com/market/ws",
             kind: .futures)
     }
 
@@ -83,6 +83,10 @@ public struct BinanceMarketData: MarketDataSource {
     // MARK: - History
 
     /// Klines at the request's timeframe, oldest first. Over 1,000 bars take several calls.
+    ///
+    /// With `from` set the window is read forward until `to` or the data ends, however many
+    /// bars that is. Without `from`, the newest `limit` bars are read, or one page of 1,000
+    /// when `limit` is also `nil`.
     public func bars(for request: BarRequest) async throws -> [Bar] {
         let timeframe = request.timeframe
         guard let interval = BinanceInterval.best(for: timeframe) else {
@@ -91,7 +95,8 @@ public struct BinanceMarketData: MarketDataSource {
         let ratio = interval.ratio(to: timeframe)
         let wanted = request.range.limit
         // One extra bucket of native bars so the oldest aggregated bar is not cut short.
-        let need = wanted.map { $0 * ratio + (ratio > 1 ? ratio : 0) } ?? Self.pageLimit
+        let unbounded = request.range.from == nil ? Self.pageLimit : Int.max
+        let need = wanted.map { $0 * ratio + (ratio > 1 ? ratio : 0) } ?? unbounded
         let native = try await klines(
             request.symbol, interval: interval, from: request.range.from, to: request.range.to, count: need)
         guard ratio > 1 else { return native }
@@ -196,5 +201,84 @@ public struct BinanceMarketData: MarketDataSource {
 
     private static func milliseconds(_ date: Date) -> Int64 {
         Int64((date.timeIntervalSince1970 * 1_000).rounded())
+    }
+}
+
+// MARK: - Wire
+
+/// One kline row: `[openTime, open, high, low, close, volume, closeTime, …]`.
+private struct BinanceKline: Decodable {
+    let bar: Bar
+
+    init(from decoder: any Decoder) throws {
+        var row = try decoder.unkeyedContainer()
+        let openTime = try row.decode(Int64.self)
+        var numbers: [Double] = []
+        for _ in 0..<5 {
+            let text = try row.decode(String.self)
+            guard let number = Double(text) else {
+                throw DecodingError.dataCorruptedError(in: row, debugDescription: "Not a number: \(text)")
+            }
+            numbers.append(number)
+        }
+        bar = Bar(
+            time: Date(timeIntervalSince1970: Double(openTime) / 1_000),
+            open: numbers[0], high: numbers[1], low: numbers[2], close: numbers[3], volume: numbers[4])
+    }
+}
+
+/// A `kline` stream message.
+private struct BinanceKlineEvent: Decodable {
+    let bar: Bar
+
+    private struct Payload: Decodable {
+        let t: Int64
+        let o: String
+        let h: String
+        let l: String
+        let c: String
+        let v: String
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case e, k
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard try container.decode(String.self, forKey: .e) == "kline" else {
+            throw DecodingError.dataCorruptedError(forKey: .e, in: container, debugDescription: "Not a kline event.")
+        }
+        let k = try container.decode(Payload.self, forKey: .k)
+        guard let open = Double(k.o), let high = Double(k.h), let low = Double(k.l), let close = Double(k.c),
+            let volume = Double(k.v)
+        else {
+            throw DecodingError.dataCorruptedError(forKey: .k, in: container, debugDescription: "Not a number.")
+        }
+        bar = Bar(
+            time: Date(timeIntervalSince1970: Double(k.t) / 1_000),
+            open: open, high: high, low: low, close: close, volume: volume)
+    }
+}
+
+/// The `exchangeInfo` answer, reduced to what symbol search needs.
+private struct BinanceExchangeInfo: Decodable {
+    let symbols: [Entry]
+
+    struct Entry: Decodable {
+        let symbol: String
+        let status: String
+        let baseAsset: String
+        let quoteAsset: String
+        let filters: [Filter]
+
+        var tickSize: Double? {
+            filters.first { $0.filterType == "PRICE_FILTER" }?.tickSize.flatMap(Double.init)
+        }
+    }
+
+    struct Filter: Decodable {
+        let filterType: String
+        let tickSize: String?
     }
 }

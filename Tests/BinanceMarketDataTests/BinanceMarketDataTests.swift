@@ -99,6 +99,29 @@ struct BinanceMarketDataTests {
     }
 
     @Test
+    func `a window wider than 1,000 bars is read forward in full`() async throws {
+        let requests = Mutex<[URLRequest]>([])
+        let source = source { request in
+            requests.withLock { $0.append(request) }
+            let size = Int(query(request, "limit")!)!
+            let start = Int64(query(request, "startTime")!)!
+            let end = Int64(query(request, "endTime")!)!
+            var rows: [String] = []
+            var open = (start + 3_599_999) / 3_600_000 * 3_600_000
+            while rows.count < size, open <= end {
+                rows.append(#"[\#(open),"1","2","0.5","1.5","10",\#(open + 3_599_999),"0",1,"0","0","0"]"#)
+                open += 3_600_000
+            }
+            return StubURLProtocol.response(for: request, status: 200, body: "[" + rows.joined(separator: ",") + "]")
+        }
+        let window = BarRequest.Range(
+            from: Date(timeIntervalSince1970: 0), to: Date(timeIntervalSince1970: 2_499 * 3_600))
+        let bars = try await source.bars(for: BarRequest(symbol: btc, timeframe: .oneHour, range: window))
+        #expect(bars.count == 2_500)
+        #expect(requests.withLock { $0.map { query($0, "limit") } } == ["1000", "1000", "1000"])
+    }
+
+    @Test
     func `a 45-minute timeframe is aggregated from 15-minute klines`() async throws {
         let interval = Mutex<String?>(nil)
         let source = source { request in
@@ -194,7 +217,7 @@ struct BinanceMarketDataTests {
             session: StubURLProtocol.session { StubURLProtocol.response(for: $0, status: 404) },
             connector: spy)
         for try await _ in source.liveBars(for: btc, timeframe: .oneHour) { break }
-        #expect(urls.withLock { $0.map(\.absoluteString) } == ["wss://fstream.binance.com/ws/btcusdt@kline_1h"])
+        #expect(urls.withLock { $0.map(\.absoluteString) } == ["wss://fstream.binance.com/market/ws/btcusdt@kline_1h"])
     }
 
     @Test
