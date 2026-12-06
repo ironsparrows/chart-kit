@@ -24,13 +24,26 @@ let package = Package(
             swiftSettings: swiftSettings(isolatedToMainActor: true)
         ),
         .target(
+            name: "MarketData",
+            dependencies: ["ChartKitCore"],
+            swiftSettings: swiftSettings(isolatedToMainActor: false)
+        ),
+        .target(
             name: "ChartKitTestSupport",
-            dependencies: [.product(name: "InlineSnapshotTesting", package: "swift-snapshot-testing")],
+            dependencies: [
+                "MarketData",
+                .product(name: "InlineSnapshotTesting", package: "swift-snapshot-testing"),
+            ],
             swiftSettings: swiftSettings(isolatedToMainActor: false)
         ),
         .testTarget(
             name: "ChartKitCoreTests",
             dependencies: ["ChartKitCore"],
+            swiftSettings: swiftSettings(isolatedToMainActor: false)
+        ),
+        .testTarget(
+            name: "MarketDataTests",
+            dependencies: ["MarketData", "ChartKitTestSupport"],
             swiftSettings: swiftSettings(isolatedToMainActor: false)
         ),
         .testTarget(
