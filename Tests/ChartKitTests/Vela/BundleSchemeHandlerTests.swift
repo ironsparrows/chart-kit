@@ -27,19 +27,21 @@ import Testing
         #expect(data.isEmpty)
     }
 
-    @Test func `a registered icon is served with its type to any origin`() async throws {
+    @Test func `a registered icon is served with its type to any origin and runs nothing`() async throws {
         let url = StubURLProtocol.uniqueURL()
         StubURLProtocol.stub(url, with: .init(contentType: "image/png", body: .onePixelPNG))
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let icons = IconCache(session: StubURLProtocol.session(), directory: directory)
-        let iconURL = BundleSchemeHandler.iconURL(forHash: await icons.register(url))
+        let iconURL = BundleSchemeHandler.iconURL(forHash: try #require(await icons.register(url)))
 
         let (response, data) = await BundleSchemeHandler(icons: icons).reply(for: iconURL)
         #expect(iconURL.absoluteString.hasPrefix("chartkit://icons/"))
         #expect(response.statusCode == 200)
         #expect(response.value(forHTTPHeaderField: "Content-Type") == "image/png")
         #expect(response.value(forHTTPHeaderField: "Access-Control-Allow-Origin") == "*")
+        #expect(response.value(forHTTPHeaderField: "Content-Security-Policy") == "default-src 'none'")
+        #expect(response.value(forHTTPHeaderField: "X-Content-Type-Options") == "nosniff")
         #expect(data == .onePixelPNG)
     }
 

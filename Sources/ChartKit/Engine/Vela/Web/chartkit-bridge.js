@@ -404,13 +404,27 @@
   // Marks clipboard text that holds copied drawings.
   const drawingsOnClipboard = 'chartkit.drawings';
 
-  // The drawings clipboard text holds, or none for any other text.
+  // The drawings clipboard text holds, or none for any other text. Only objects with a string `type` that Vela can
+  // revive are kept: Vela's paste opens an undo step first, and a drawing that throws midway leaves it open, which
+  // breaks undo from then on.
   function drawingsIn(text) {
+    let value;
     try {
-      const value = JSON.parse(text);
-      return value?.kind === drawingsOnClipboard && Array.isArray(value.drawings) ? value.drawings : [];
+      value = JSON.parse(text);
     } catch {
       return [];
+    }
+    if (value?.kind !== drawingsOnClipboard || !Array.isArray(value.drawings)) return [];
+    return value.drawings.filter(
+      (drawing) => isObject(drawing) && typeof drawing.type === 'string' && revives(drawing));
+  }
+
+  function revives(drawing) {
+    try {
+      Vela.reviveDrawing(drawing);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -433,7 +447,11 @@
     controller.paste = () => {
       post({ kind: 'clipboard', action: 'read' }).then((reply) => {
         controller.clipboard = drawingsIn(reply?.text);
-        paste();
+        try {
+          paste();
+        } catch (error) {
+          reportScriptError(`The copied drawings were not pasted: ${String(error)}`);
+        }
       });
       return [];
     };

@@ -11,7 +11,7 @@ struct IconCacheTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let cache = IconCache(session: StubURLProtocol.session(), directory: directory)
 
-        let hash = await cache.register(url)
+        let hash = try #require(await cache.register(url))
         #expect(hash.count == 64 && hash.allSatisfy(\.isHexDigit))
         let fetched = try await cache.data(forHash: hash)
         #expect(fetched.0 == .onePixelPNG)
@@ -25,13 +25,37 @@ struct IconCacheTests {
         #expect(StubURLProtocol.requests(to: url) == 1)
     }
 
+    @Test func `overlapping requests for an icon share one fetch`() async throws {
+        let url = StubURLProtocol.uniqueURL()
+        StubURLProtocol.stub(url, with: .init(contentType: "image/png", body: .onePixelPNG, isHeld: true))
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = IconCache(session: StubURLProtocol.session(), directory: directory)
+        let hash = try #require(await cache.register(url))
+
+        async let first = cache.data(forHash: hash)
+        async let second = cache.data(forHash: hash)
+        // Both calls are under way long before the held request reaches the stub.
+        try await until { StubURLProtocol.requests(to: url) >= 1 }
+        StubURLProtocol.release(url)
+        let (a, b) = try await (first, second)
+        #expect(a.0 == .onePixelPNG && b.0 == .onePixelPNG)
+        #expect(StubURLProtocol.requests(to: url) == 1)
+    }
+
+    @Test(arguments: ["file:///etc/hosts", "data:image/png;base64,AAAA", "ftp://icons.example/a.png"])
+    func `only http and https URLs are registered`(text: String) async throws {
+        let cache = IconCache(session: StubURLProtocol.session(), directory: temporaryDirectory())
+        #expect(await cache.register(try #require(URL(string: text))) == nil)
+    }
+
     @Test func `an unregistered hash is refused`() async throws {
         let url = StubURLProtocol.uniqueURL()
         StubURLProtocol.stub(url, with: .init(contentType: "image/png", body: .onePixelPNG))
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let registering = IconCache(session: StubURLProtocol.session(), directory: directory)
-        let hash = await registering.register(url)
+        let hash = try #require(await registering.register(url))
         _ = try await registering.data(forHash: hash)
 
         // The icon is on disk, but this cache never registered its URL.
@@ -48,7 +72,7 @@ struct IconCacheTests {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let cache = IconCache(session: StubURLProtocol.session(), directory: directory)
-        let hash = await cache.register(url)
+        let hash = try #require(await cache.register(url))
 
         await #expect(throws: refused.refusal) { try await cache.data(forHash: hash) }
         #expect((try? FileManager.default.contentsOfDirectory(atPath: directory.path))?.isEmpty ?? true)
@@ -61,12 +85,35 @@ struct IconCacheTests {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let cache = IconCache(session: StubURLProtocol.session(), directory: directory)
+        let hash = try #require(await cache.register(url))
 
-        #expect(try await cache.data(forHash: await cache.register(url)).0 == body)
+        #expect(try await cache.data(forHash: hash).0 == body)
+    }
+
+    @Test(arguments: BadStoredIcon.allCases)
+    func `a bad icon on disk is deleted and fetched again`(bad: BadStoredIcon) async throws {
+        let url = StubURLProtocol.uniqueURL()
+        StubURLProtocol.stub(url, with: .init(contentType: "image/png", body: .onePixelPNG))
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = IconCache(session: StubURLProtocol.session(), directory: directory)
+        let hash = try #require(await cache.register(url))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try bad.contents.write(to: directory.appending(path: hash))
+
+        let served = try await cache.data(forHash: hash)
+        #expect(served.0 == .onePixelPNG && served.mimeType == "image/png")
+        #expect(StubURLProtocol.requests(to: url) == 1)
+    }
+
+    @Test func `icons are kept in the app's own caches folder by default`() {
+        let owner = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        #expect(IconCache.defaultDirectory.pathComponents.suffix(3) == [owner, "ChartKit", "Icons"])
     }
 
     private func temporaryDirectory() -> URL {
-        FileManager.default.temporaryDirectory.appending(path: "IconCacheTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        FileManager.default.temporaryDirectory.appending(
+            path: "IconCacheTests-\(UUID().uuidString)", directoryHint: .isDirectory)
     }
 }
 
@@ -90,5 +137,30 @@ enum RefusedResponse: CaseIterable, Sendable {
         case .failed: .status(404)
         case .oversized, .oversizedWithoutLength: .tooLarge
         }
+    }
+}
+
+/// An entry on disk the icon cache must not serve.
+enum BadStoredIcon: CaseIterable, Sendable {
+    case unreadable, notAnImage, oversized
+
+    /// The file's contents, in the form the cache keeps icons in.
+    var contents: Data {
+        switch self {
+        case .unreadable: Data("not a property list".utf8)
+        case .notAnImage: Self.encoded(StoredIcon(data: Data("<html></html>".utf8), mimeType: "text/html"))
+        case .oversized: Self.encoded(StoredIcon(data: Data(count: 512 * 1024 + 1), mimeType: "image/png"))
+        }
+    }
+
+    private struct StoredIcon: Encodable {
+        let data: Data
+        let mimeType: String
+    }
+
+    private static func encoded(_ icon: StoredIcon) -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try! encoder.encode(icon)
     }
 }

@@ -29,9 +29,16 @@ final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
             guard let data = try? Data(contentsOf: file) else { return Self.notFound(url) }
             return (Self.response(url, status: 200, headers: ["Content-Type": contentType]), data)
         case .icon(let hash):
+            // The cache logs why it refused an icon or failed to fetch it.
             guard let (data, mimeType) = try? await icons.data(forHash: hash) else { return Self.notFound(url) }
-            // Vela loads icons as anonymous cross-origin images, which only a response that allows it may draw.
-            let headers = ["Content-Type": mimeType, "Access-Control-Allow-Origin": "*"]
+            let headers = [
+                "Content-Type": mimeType,
+                // Vela loads icons as anonymous cross-origin images, which only a response that allows it may draw.
+                "Access-Control-Allow-Origin": "*",
+                // An SVG icon opened as a document runs no script and loads nothing.
+                "Content-Security-Policy": "default-src 'none'",
+                "X-Content-Type-Options": "nosniff",
+            ]
             return (Self.response(url, status: 200, headers: headers), data)
         case .notFound:
             return Self.notFound(url)

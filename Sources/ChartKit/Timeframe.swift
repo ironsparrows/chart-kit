@@ -20,6 +20,11 @@ public struct Timeframe: Hashable, Sendable, Codable {
         .seconds(Int64(value) * unit.seconds)
     }
 
+    /// The timeframe in short form, such as `"30s"`, `"15m"`, `"4h"`, `"1D"`, `"1W"` or `"1mo"`.
+    var abbreviation: String {
+        "\(value)\(unit.abbreviation)"
+    }
+
     private enum CodingKeys: String, CodingKey {
         case value, unit
     }
@@ -43,10 +48,13 @@ public struct Timeframe: Hashable, Sendable, Codable {
         /// The unit label, such as `"minute"`.
         public let name: String
         let seconds: Int64
+        /// The suffix of a timeframe's short form, such as `"m"` for minutes and `"mo"` for months.
+        let abbreviation: String
 
-        private init(_ name: String, seconds: Int64) {
+        private init(_ name: String, seconds: Int64, abbreviation: String) {
             self.name = name
             self.seconds = seconds
+            self.abbreviation = abbreviation
         }
 
         /// Throws `DecodingError` for a name that is not a known unit.
@@ -68,17 +76,17 @@ public struct Timeframe: Hashable, Sendable, Codable {
         private static let known = [second, minute, hour, day, week, month]
 
         /// One second.
-        public static let second = Unit("second", seconds: 1)
+        public static let second = Unit("second", seconds: 1, abbreviation: "s")
         /// One minute.
-        public static let minute = Unit("minute", seconds: 60)
+        public static let minute = Unit("minute", seconds: 60, abbreviation: "m")
         /// One hour.
-        public static let hour = Unit("hour", seconds: 3_600)
+        public static let hour = Unit("hour", seconds: 3_600, abbreviation: "h")
         /// One day.
-        public static let day = Unit("day", seconds: 86_400)
+        public static let day = Unit("day", seconds: 86_400, abbreviation: "D")
         /// One week.
-        public static let week = Unit("week", seconds: 604_800)
+        public static let week = Unit("week", seconds: 604_800, abbreviation: "W")
         /// One month.
-        public static let month = Unit("month", seconds: 2_592_000)
+        public static let month = Unit("month", seconds: 2_592_000, abbreviation: "mo")
     }
 
     // MARK: - Factories

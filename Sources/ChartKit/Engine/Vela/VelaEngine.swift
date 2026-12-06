@@ -66,11 +66,9 @@ final class VelaEngine: ChartEngine {
     private var nextSourceCall = 0
 
     /// Creates an engine that copies drawings to `pasteboard` and serves symbol icons through `icons`, which by
-    /// default keeps them in the app's caches.
+    /// default keeps them in the app's own caches folder.
     init(
-        pasteboard: PlatformPasteboard = .general,
-        icons: IconCache = IconCache(
-            directory: .cachesDirectory.appending(path: "ChartKit/Icons", directoryHint: .isDirectory))
+        pasteboard: PlatformPasteboard = .general, icons: IconCache = IconCache(directory: IconCache.defaultDirectory)
     ) {
         (events, continuation) = AsyncStream.makeStream()
         self.pasteboard = pasteboard
@@ -311,14 +309,15 @@ final class VelaEngine: ChartEngine {
         case .stateChanged(let snapshot):
             lastState = snapshot
             continuation.yield(.stateChanged)
-        case .share(let png, let name):
+        case .share(let png, let symbol, let timeframe):
             guard let image = VelaBridge.image(png: png) else {
                 logger.error("The chart's screenshot is not a PNG.")
                 break
             }
-            continuation.yield(.share(ChartShareItem(image: image, suggestedName: name)))
-        case .readClipboard: return reply(VelaBridge.clipboardJSON(pasteboard.text))
-        case .writeClipboard(let text): pasteboard.text = text
+            continuation.yield(
+                .share(ChartShareItem(image: image, suggestedName: "\(symbol.ticker) \(timeframe.abbreviation)")))
+        case .readClipboard: return reply(VelaBridge.clipboardJSON(pasteboard.chartDrawings))
+        case .writeClipboard(let text): pasteboard.chartDrawings = text
         }
         reply(nil)
     }
@@ -368,14 +367,16 @@ final class VelaEngine: ChartEngine {
         continuation.yield(barCount == 0 && failedMarkets.contains(market) ? .noData : .loaded)
     }
 
-    /// Lists a source's symbols, with the `chartkit:` address of each icon, which registering it lets the page load.
+    /// Lists a source's symbols, with the `chartkit:` address of each icon the cache accepts, which registering it
+    /// lets the page load.
     private func symbolsReply(from name: String) async -> String {
         guard let source = source(named: name) else { return unknownSource(name) }
         let (reply, failure) = await answer { [icons] in
             let symbols = try await source.symbols()
             var addresses: [URL: URL] = [:]
             for url in Set(symbols.compactMap(\.iconURL)) {
-                addresses[url] = BundleSchemeHandler.iconURL(forHash: await icons.register(url))
+                guard let hash = await icons.register(url) else { continue }
+                addresses[url] = BundleSchemeHandler.iconURL(forHash: hash)
             }
             return VelaBridge.symbolsJSON(symbols, icons: addresses)
         }
@@ -485,35 +486,6 @@ final class VelaEngine: ChartEngine {
         #else
         false
         #endif
-    }
-}
-
-// MARK: - Pasteboard
-
-#if canImport(UIKit)
-typealias PlatformPasteboard = UIPasteboard
-#elseif canImport(AppKit)
-typealias PlatformPasteboard = NSPasteboard
-#endif
-
-extension PlatformPasteboard {
-    /// The text on the pasteboard, `nil` when it holds none. Setting it replaces everything on the pasteboard.
-    var text: String? {
-        get {
-            #if canImport(UIKit)
-            string
-            #else
-            string(forType: .string)
-            #endif
-        }
-        set {
-            #if canImport(UIKit)
-            string = newValue
-            #else
-            clearContents()
-            if let newValue { setString(newValue, forType: .string) }
-            #endif
-        }
     }
 }
 

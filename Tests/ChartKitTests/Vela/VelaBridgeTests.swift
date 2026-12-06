@@ -82,7 +82,7 @@ struct VelaBridgeTests {
         (#"{"kind":"viewport:changed"}"#, .visibleRangeChanged(nil)),
         (
             #"{"kind":"share","png":"AAE=","symbol":"BINANCE:BTCUSDT","timeframe":"60"}"#,
-            .share(png: Data([0, 1]), suggestedName: "BTCUSDT 60")
+            .share(png: Data([0, 1]), symbol: "BINANCE:BTCUSDT", timeframe: .oneHour)
         ),
         (#"{"kind":"clipboard","action":"read"}"#, .readClipboard),
         (#"{"kind":"clipboard","action":"write","text":"copied"}"#, .writeClipboard("copied")),

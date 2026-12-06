@@ -45,11 +45,11 @@ enum VelaBridge {
         case scriptError(String)
         /// The chart's state changed; the snapshot holds it.
         case stateChanged(ChartSnapshot)
-        /// The user asked to share the chart: a PNG of it, and a file name without extension for it.
-        case share(png: Data, suggestedName: String)
-        /// The chart pastes the text on the system clipboard.
+        /// The user asked to share the chart: a PNG of it, showing `symbol` at `timeframe`.
+        case share(png: Data, symbol: Symbol, timeframe: Timeframe)
+        /// The chart pastes the drawings on the system clipboard.
         case readClipboard
-        /// The chart copies text to the system clipboard.
+        /// The chart copies drawings, written as text, to the system clipboard.
         case writeClipboard(String)
     }
 
@@ -142,8 +142,8 @@ enum VelaBridge {
             return .stateChanged(ChartSnapshot(velaDocument: try decode(StateMessage.self).document))
         case "share":
             let message = try decode(ShareMessage.self)
-            let timeframe = try parse(message.timeframe)
-            return .share(png: message.png, suggestedName: "\(Symbol(parsing: message.symbol).ticker) \(timeframe.velaValue)")
+            return .share(
+                png: message.png, symbol: Symbol(parsing: message.symbol), timeframe: try parse(message.timeframe))
         case "clipboard":
             let message = try decode(ClipboardMessage.self)
             switch message.action {
