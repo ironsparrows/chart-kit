@@ -20,4 +20,10 @@ struct SymbolTests {
         let data = try JSONEncoder().encode(["s": Symbol("BTCUSDT", source: "binance")])
         #expect(String(decoding: data, as: UTF8.self) == #"{"s":"BINANCE:BTCUSDT"}"#)
     }
+
+    @Test func `it round-trips through JSON`() throws {
+        let symbol = Symbol("xyz:TSLA", source: "hyperliquid")
+        let decoded = try JSONDecoder().decode([String: Symbol].self, from: JSONEncoder().encode(["s": symbol]))
+        #expect(decoded["s"] == symbol)
+    }
 }

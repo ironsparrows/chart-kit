@@ -2,9 +2,12 @@
 ///
 /// The source is always uppercased. Encodes and decodes as its `description`.
 public struct Symbol: Hashable, Sendable, Codable, ExpressibleByStringLiteral, CustomStringConvertible {
+    /// The uppercased data source, or `nil` for a bare ticker.
     public let source: String?
+    /// The ticker, which may itself contain colons (`xyz:TSLA`).
     public let ticker: String
 
+    /// Creates a symbol; `source` is uppercased.
     public init(_ ticker: String, source: String? = nil) {
         self.source = source?.uppercased()
         self.ticker = ticker
@@ -19,6 +22,7 @@ public struct Symbol: Hashable, Sendable, Codable, ExpressibleByStringLiteral, C
         }
     }
 
+    /// Parses the literal as `init(parsing:)` does.
     public init(stringLiteral value: String) {
         self.init(parsing: value)
     }
@@ -27,6 +31,7 @@ public struct Symbol: Hashable, Sendable, Codable, ExpressibleByStringLiteral, C
         source.map { "\($0):\(ticker)" } ?? ticker
     }
 
+    /// Decodes from its text form.
     public init(from decoder: any Decoder) throws {
         self.init(parsing: try decoder.singleValueContainer().decode(String.self))
     }
