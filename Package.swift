@@ -2,6 +2,13 @@
 
 import PackageDescription
 
+let swiftSettings: [SwiftSetting] = [
+    .enableUpcomingFeature("ApproachableConcurrency"),
+    .enableUpcomingFeature("InternalImportsByDefault"),
+    .enableUpcomingFeature("MemberImportVisibility"),
+    .enableUpcomingFeature("ExistentialAny"),
+]
+
 let package = Package(
     name: "chart-kit",
     platforms: [.iOS(.v18), .macOS(.v15)],
@@ -16,12 +23,7 @@ let package = Package(
             name: "ChartKit",
             // Must not be named "Resources": codesign rejects that folder at an iOS bundle root.
             resources: [.copy("Engine/Vela/Web")],
-            swiftSettings: [
-                .enableUpcomingFeature("ApproachableConcurrency"),
-                .enableUpcomingFeature("InternalImportsByDefault"),
-                .enableUpcomingFeature("MemberImportVisibility"),
-                .enableUpcomingFeature("ExistentialAny"),
-            ]
+            swiftSettings: swiftSettings
         ),
         .testTarget(
             name: "ChartKitTests",
@@ -29,12 +31,7 @@ let package = Package(
                 "ChartKit",
                 .product(name: "InlineSnapshotTesting", package: "swift-snapshot-testing"),
             ],
-            swiftSettings: [
-                .enableUpcomingFeature("ApproachableConcurrency"),
-                .enableUpcomingFeature("InternalImportsByDefault"),
-                .enableUpcomingFeature("MemberImportVisibility"),
-                .enableUpcomingFeature("ExistentialAny"),
-            ]
+            swiftSettings: swiftSettings
         ),
     ]
 )
