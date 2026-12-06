@@ -51,7 +51,11 @@ extension ChartControllerTests {
             engine.replies = []
             for _ in 0..<5 { engine.emit(.stateChanged) }
             await engine.settle()
-            try await Task.sleep(for: .milliseconds(120))
+            try await until { engine.commands.contains(.snapshot) }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while await store.saves.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            // Long enough for a second save, had the burst scheduled one.
+            try await Task.sleep(for: .milliseconds(100))
             await engine.settle()
             #expect(engine.commands.filter { $0 == .snapshot }.count == 1)
             #expect(await store.saves.count == 1)
@@ -134,8 +138,9 @@ extension ChartControllerTests {
             engine.snapshotReply = Self.saved
             engine.emit(.stateChanged)
             await engine.settle()
-            try await Task.sleep(for: .milliseconds(100))
+            try await until { engine.commands.contains(.snapshot) }
             await engine.settle()
+            try await Task.sleep(for: .milliseconds(50))
             engine.performError = ChartError(code: .engine, message: "busy")
             await controller.reload()
             #expect(engine.setup?.snapshot == Self.saved)

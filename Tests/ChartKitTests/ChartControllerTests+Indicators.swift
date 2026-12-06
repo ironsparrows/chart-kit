@@ -30,7 +30,9 @@ extension ChartControllerTests {
 
         @Test func `the catalog comes from the engine`() async throws {
             let (controller, engine) = await ChartControllerTests.started()
-            let descriptor = IndicatorDescriptor(kind: .sma, title: "SMA", allowsMultiple: true, isBeta: false)
+            let descriptor = IndicatorDescriptor(
+                kind: .sma, title: "SMA", allowsMultiple: true, isBeta: false,
+                inputs: [IndicatorInput(key: "length", title: "Length", kind: .int, defaultValue: .int(20), range: 1...5_000)])
             engine.replies = [.catalog([descriptor])]
             #expect(try await controller.indicators.catalog() == [descriptor])
         }

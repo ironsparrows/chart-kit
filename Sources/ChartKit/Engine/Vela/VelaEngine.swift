@@ -78,12 +78,11 @@ final class VelaEngine: ChartEngine {
     // MARK: - While it runs
 
     func perform(_ command: EngineCommand) async throws(ChartError) -> EngineReply {
-        switch command {
-        case .setMarket(let symbol, let timeframe, let force):
-            _ = try await host.call(.perform, json: VelaBridge.setMarketJSON(routed(symbol), timeframe, force: force))
-            return .none
-        default:
-            throw ChartError(code: .unsupported, message: "The Vela engine does not run \(command).")
+        let reply = try await host.call(.perform, json: VelaBridge.performJSON(routed(command)))
+        do {
+            return try VelaBridge.decodeReply(reply, to: command)
+        } catch {
+            throw ChartError(code: .engine, message: "The chart's reply to \(command) is malformed: \(error)")
         }
     }
 
@@ -128,6 +127,10 @@ final class VelaEngine: ChartEngine {
         case .visibleRangeChanged(let range): continuation.yield(.visibleRangeChanged(range))
         case .crosshair(let crosshair): continuation.yield(.crosshair(crosshair))
         case .tap(let tap): continuation.yield(.tap(tap))
+        case .indicatorsChanged(let list): continuation.yield(.indicatorsChanged(list))
+        case .drawingsChanged(let list): continuation.yield(.drawingsChanged(list))
+        case .panesChanged(let list): continuation.yield(.panesChanged(list))
+        case .drawingToolChanged(let tool): continuation.yield(.drawingToolChanged(tool))
         case .scriptError(let text): logger.error("Chart script error: \(text, privacy: .public)")
         }
         return nil
@@ -214,6 +217,12 @@ final class VelaEngine: ChartEngine {
     private func routed(_ symbol: Symbol) -> Symbol {
         guard symbol.source == nil, let first = sources.first else { return symbol }
         return Symbol(symbol.ticker, source: first.name)
+    }
+
+    /// `command` with its market's symbol routed.
+    private func routed(_ command: EngineCommand) -> EngineCommand {
+        guard case .setMarket(let symbol, let timeframe, let force) = command else { return command }
+        return .setMarket(routed(symbol), timeframe, force: force)
     }
 
     private func unknownSource(_ name: String?) -> String {

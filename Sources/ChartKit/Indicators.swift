@@ -108,12 +108,12 @@ public struct IndicatorSpec: Hashable, Sendable {
 
     /// Moving average convergence divergence.
     public static func macd(fast: Int = 12, slow: Int = 26, signal: Int = 9) -> Self {
-        .named(.macd, inputs: ["fast": .int(fast), "slow": .int(slow), "signal": .int(signal)])
+        .named(.macd, inputs: ["fastLength": .int(fast), "slowLength": .int(slow), "signalLength": .int(signal)])
     }
 
     /// Bollinger Bands.
     public static func bollingerBands(length: Int = 20, deviations: Double = 2) -> Self {
-        .named(.bollingerBands, inputs: ["length": .int(length), "deviations": .double(deviations)])
+        .named(.bollingerBands, inputs: ["length": .int(length), "mult": .double(deviations)])
     }
 
     /// Volume-weighted average price.
@@ -209,6 +209,8 @@ public struct IndicatorDescriptor: Hashable, Sendable {
     public let allowsMultiple: Bool
     /// Whether the indicator is still experimental.
     public let isBeta: Bool
+    /// The inputs the indicator accepts, with their defaults.
+    public let inputs: [IndicatorInput]
 }
 
 /// Where an indicator is drawn.

@@ -5,6 +5,7 @@
   const native = window.webkit.messageHandlers.chartkit;
   const subscriptions = new Map();
   let nextSubscription = 1;
+  let workspace = null;
   let chart = null;
   // Operations for tests, registered only when Swift starts a debug build.
   let debugOperations = {};
@@ -69,49 +70,256 @@
   function forwardEvents() {
     chart.on('load:start', () => post({ kind: 'load:start' }));
     chart.on('load:end', (event) => post({ kind: 'load:end', bars: event.bars }));
-    chart.on('market:changed', (event) => post({ kind: 'market:changed', symbol: event.symbol, timeframe: event.timeframe }));
-    chart.on('priceStyle:change', (event) => post({ kind: 'priceStyle:change', from: event.from, to: event.to }));
-    chart.renderer.onCrosshairMove((event) => {
-      if (event.time == null || event.price == null) return post({ kind: 'crosshair' });
-      post({
-        kind: 'crosshair', time: event.time, price: event.price, paneId: event.paneId,
-        values: Object.fromEntries(event.values ?? []), ohlc: event.ohlc,
-      });
+    chart.on('market:changed', (event) => {
+      post({ kind: 'market:changed', symbol: event.symbol, timeframe: event.timeframe });
+      listsChanged('indicators', 'drawings', 'panes');
     });
+    chart.on('priceStyle:change', (event) => post({ kind: 'priceStyle:change', from: event.from, to: event.to }));
+    chart.renderer.onCrosshairMove((event) => postCrosshair(event));
     chart.renderer.onClick((event) => post({ kind: 'tap', time: event.time, price: event.price, paneId: event.paneId }));
     chart.on('viewport:changed', postVisibleRange);
+    for (const name of ['indicator:added', 'indicator:removed', 'indicator:inputs', 'indicator:moved',
+      'indicator:visibility', 'pane:changed', 'pane:moved']) {
+      chart.on(name, () => listsChanged('indicators', 'panes'));
+    }
+    for (const name of ['drawing:created', 'drawing:edited', 'drawing:removed', 'drawing:replaced', 'drawing:history']) {
+      chart.on(name, () => listsChanged('drawings'));
+    }
+    chart.on('drawing:tool', (event) => post({ kind: 'drawingTool', tool: event.type ?? null }));
     chart.ready().then(() => {
       post({ kind: 'ready' });
       postVisibleRange(chart.getVisibleRange());
+      listsChanged('indicators', 'drawings', 'panes');
+      post({ kind: 'drawingTool', tool: chart.drawings.getTool() });
     });
   }
 
-  // Vela reports every pan and zoom step; Swift gets at most one range per frame, the latest. A hidden page
-  // runs no animation frames, so a timer flushes the range there instead.
-  let latestRange = null;
-  let rangeFlush = null;
-  function postVisibleRange(range) {
-    latestRange = range;
-    if (rangeFlush !== null) return;
-    const frame = requestAnimationFrame(() => flushVisibleRange());
-    const timer = setTimeout(() => flushVisibleRange(), 100);
-    rangeFlush = () => { cancelAnimationFrame(frame); clearTimeout(timer); };
+  // Calls `send` with the latest value at most once per animation frame. A hidden page runs no animation
+  // frames, so a timer sends it there instead.
+  function oncePerFrame(send) {
+    let latest;
+    let cancel = null;
+    function flush() {
+      cancel();
+      cancel = null;
+      send(latest);
+    }
+    return (value) => {
+      latest = value;
+      if (cancel !== null) return;
+      const frame = requestAnimationFrame(flush);
+      const timer = setTimeout(flush, 100);
+      cancel = () => { cancelAnimationFrame(frame); clearTimeout(timer); };
+    };
   }
-  function flushVisibleRange() {
-    rangeFlush();
-    rangeFlush = null;
-    const range = latestRange;
+
+  // Vela reports every pan and zoom step and every pointer move; Swift gets the latest of each per frame.
+  const postVisibleRange = oncePerFrame((range) => {
     post(range == null ? { kind: 'viewport:changed' } : { kind: 'viewport:changed', from: range.from, to: range.to });
+  });
+  const postCrosshair = oncePerFrame((event) => {
+    if (event.time == null || event.price == null) return post({ kind: 'crosshair' });
+    // A series without a value at the crosshair reports NaN, which JSON cannot carry.
+    const values = [...(event.values ?? [])].filter(([, value]) => Number.isFinite(value));
+    post({
+      kind: 'crosshair', time: event.time, price: event.price, paneId: event.paneId,
+      values: Object.fromEntries(values), ohlc: event.ohlc,
+    });
+  });
+
+  // Each list is read whole from Vela and sent once after the events that changed it.
+  const lists = {
+    indicators() {
+      const paneOf = new Map();
+      for (const pane of chart.panes.list()) for (const { id } of pane.indicators) paneOf.set(id, pane.id);
+      return chart.indicators().filter((handle) => handle.nativeType !== undefined).map((handle) => ({
+        id: handle.id,
+        type: handle.nativeType,
+        title: handle.title,
+        visible: handle.visible,
+        // An indicator without a legend row is in no pane's list; Vela draws it over the price.
+        paneId: paneOf.get(handle.id) ?? 'price',
+        inputs: handle.inputValues(),
+        schema: handle.inputs.map(inputSchema),
+      }));
+    },
+    drawings() {
+      return chart.drawings.all().map(({ id, type, paneId, anchors, locked, visible }) => ({
+        id, type, paneId, anchors: anchors.map(({ time, price }) => ({ time, price })), locked, visible,
+      }));
+    },
+    panes() {
+      return chart.panes.list().map(({ id, kind, collapsed, heightWeight, indicators }) => ({
+        id, kind, collapsed, heightWeight, indicators: indicators.map((indicator) => indicator.id),
+      }));
+    },
+  };
+  const changedLists = new Set();
+  function listsChanged(...names) {
+    if (changedLists.size === 0) queueMicrotask(postChangedLists);
+    for (const name of names) changedLists.add(name);
   }
+  function postChangedLists() {
+    const names = [...changedLists];
+    changedLists.clear();
+    for (const name of names) post({ kind: name, [name]: lists[name]() });
+  }
+
+  function inputSchema({ key, title, type, defval, min, max, options }) {
+    return { key, title: typeof title === 'string' ? title : key, type, defval, min, max, options };
+  }
+
+  function requireIndicator(id) {
+    const handle = chart.indicators().find((indicator) => indicator.id === id);
+    if (handle === undefined) throw new Error(`No indicator ${id}`);
+    return handle;
+  }
+
+  function requireDrawing(id) {
+    if (!chart.drawings.all().some((drawing) => drawing.id === id)) throw new Error(`No drawing ${id}`);
+  }
+
+  function requireTool(tool) {
+    if (Vela.getDrawingType(tool) == null) throw new Error(`Unknown drawing tool ${tool}`);
+  }
+
+  function requirePane(id) {
+    const pane = chart.panes.list().find((candidate) => candidate.id === id);
+    if (pane === undefined) throw new Error(`No pane ${id}`);
+    return pane;
+  }
+
+  // Hollow candles are Vela's candles with `candles: {bodyVisible: false, borderVisible: true}`.
+  function applyPriceStyle({ priceStyle, candles }) {
+    chart.renderer.set('priceStyle', priceStyle);
+    if (candles !== undefined) chart.renderer.applyConfig({ candles });
+  }
+
+  // Each operation takes the payload Swift sent and returns its reply, or nothing.
+  const operations = {
+    async setMarket({ symbol, timeframe, force }) {
+      await chart.setMarket({ symbol, timeframe, force });
+    },
+    setPriceStyle: applyPriceStyle,
+    setTheme({ theme }) {
+      workspace.setTheme(theme);
+    },
+    showRange({ from, to }) {
+      chart.setVisibleRange({ from, to });
+    },
+    showPreset({ preset }) {
+      chart.setVisibleRangePreset(preset);
+    },
+    // Vela pans by a share of the visible width, so the bars become that share of the bars on screen.
+    scroll({ bars }) {
+      const range = chart.getVisibleRange();
+      if (range === null) return;
+      const visibleBars = (range.to - range.from) / Vela.timeframeToMs(chart.market.timeframe) + 1;
+      chart.panBy(bars / visibleBars);
+    },
+    // Keeps the visible width and ends it now; Vela stops the range at the newest bar.
+    scrollToLatest() {
+      const range = chart.getVisibleRange();
+      if (range === null) return;
+      const now = Date.now();
+      chart.setVisibleRange({ from: now - (range.to - range.from), to: now });
+    },
+    async indicatorCatalog() {
+      const available = await chart.availableNativeIndicators();
+      return {
+        indicators: available.filter((entry) => entry.supported).map(({ type, title, multiInstance, beta }) => ({
+          type,
+          title,
+          multiInstance: multiInstance ?? false,
+          beta: beta ?? false,
+          inputs: Vela.getNativeIndicator(type, chart.i18n).inputsSchema().map(inputSchema),
+        })),
+      };
+    },
+    addIndicator({ type, inputs }) {
+      // Vela adds an unknown type as an indicator that never draws, so it is refused here.
+      if (Vela.getNativeIndicator(type) === undefined) throw new Error(`Unknown indicator ${type}`);
+      return { id: chart.addNativeIndicator(type, { inputs }).id };
+    },
+    updateIndicator({ id, inputs }) {
+      requireIndicator(id).setInputs(inputs);
+    },
+    setIndicatorVisible({ id, visible }) {
+      requireIndicator(id).setVisible(visible);
+    },
+    moveIndicator({ id, target }) {
+      requireIndicator(id);
+      if (target.pane !== undefined) requirePane(target.pane);
+      chart.panes.moveIndicator(id, target);
+    },
+    removeIndicator({ id }) {
+      requireIndicator(id).remove();
+    },
+    beginDrawing({ tool }) {
+      requireTool(tool);
+      chart.drawings.setTool(tool);
+    },
+    cancelDrawing() {
+      chart.drawings.setTool(null);
+    },
+    addDrawing({ tool, paneId, anchors }) {
+      requireTool(tool);
+      requirePane(paneId);
+      const drawing = chart.drawings.add(tool, { paneId, anchors });
+      if (drawing === null) throw new Error(`The chart cannot draw a ${tool}`);
+      return { id: drawing.id };
+    },
+    moveDrawing({ id, anchors }) {
+      requireDrawing(id);
+      chart.drawings.update(id, { anchors });
+    },
+    setDrawingLocked({ id, locked }) {
+      requireDrawing(id);
+      chart.drawings.lock(id, locked);
+    },
+    setDrawingVisible({ id, visible }) {
+      requireDrawing(id);
+      chart.drawings.show(id, visible);
+    },
+    removeDrawing({ id }) {
+      requireDrawing(id);
+      chart.drawings.remove(id);
+    },
+    removeAllDrawings() {
+      chart.drawings.clear();
+    },
+    undo() {
+      chart.drawings.undo();
+    },
+    redo() {
+      chart.drawings.redo();
+    },
+    movePane({ id, direction }) {
+      requirePane(id);
+      chart.panes.move(id, direction);
+    },
+    removePane({ id }) {
+      if (requirePane(id).kind === 'price') throw new Error('The price pane cannot be removed.');
+      chart.panes.remove(id);
+    },
+    setPaneCollapsed({ id, collapsed }) {
+      requirePane(id);
+      chart.panes.collapse(id, collapsed);
+    },
+    setPaneHeightWeight({ id, weight }) {
+      requirePane(id);
+      chart.panes.setHeightWeight(id, weight);
+    },
+  };
 
   // Vela has no public reader for the bars it holds, so this reads the series its orchestrator keeps.
   function debugLastBar() {
     const bars = chart.orchestrator.rawBars;
     const bar = bars[bars.length - 1];
-    if (bar === undefined) return JSON.stringify({ bar: null });
+    if (bar === undefined) return { bar: null };
     const row = [bar.time, bar.open, bar.high, bar.low, bar.close];
     if (bar.volume !== undefined) row.push(bar.volume);
-    return JSON.stringify({ bar: row });
+    return { bar: row };
   }
 
   window.chartkit = {
@@ -124,7 +332,7 @@
       for (const source of options.sources) providers[source.name] = () => makeProvider(source);
       // The first load begins inside the constructor, before any listener can be attached.
       post({ kind: 'load:start' });
-      const workspace = new Vela.VelaWorkspace('#chart', {
+      workspace = new Vela.VelaWorkspace('#chart', {
         layout: false,
         persist: false,
         live: true,
@@ -144,6 +352,7 @@
         providers,
       });
       chart = workspace.chart;
+      applyPriceStyle(options);
       forwardEvents();
       if (options.debug) {
         window.chartkit.debug = { workspace, subscriptions };
@@ -152,17 +361,15 @@
       return null;
     },
 
-    // Runs one operation and resolves once the chart has applied it.
+    // Runs one operation and resolves with its reply as JSON, or null, once the chart has applied it.
     async perform(payload) {
       const operation = JSON.parse(payload);
-      switch (operation.op) {
-        case 'setMarket':
-          await chart.setMarket({ symbol: operation.symbol, timeframe: operation.timeframe, force: operation.force });
-          return null;
-        default:
-          if (Object.hasOwn(debugOperations, operation.op)) return debugOperations[operation.op](operation);
-          throw new Error(`Unknown operation ${operation.op}`);
-      }
+      const run = Object.hasOwn(operations, operation.op) ? operations[operation.op]
+        : Object.hasOwn(debugOperations, operation.op) ? debugOperations[operation.op]
+        : undefined;
+      if (run === undefined) throw new Error(`Unknown operation ${operation.op}`);
+      const reply = await run(operation);
+      return reply === undefined ? null : JSON.stringify(reply);
     },
 
     // Delivers each batch of live bars to the subscription it belongs to. Batches for a closed subscription are dropped.

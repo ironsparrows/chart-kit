@@ -31,6 +31,14 @@ enum VelaBridge {
         /// The crosshair moved; `nil` when it left the plot.
         case crosshair(Crosshair?)
         case tap(ChartTap)
+        /// The chart's indicators changed; the list holds all of them.
+        case indicatorsChanged([Indicator])
+        /// The chart's drawings changed; the list holds all of them.
+        case drawingsChanged([Drawing])
+        /// The chart's panes changed; the list holds all of them, top to bottom.
+        case panesChanged([Pane])
+        /// A drawing tool was armed, or disarmed with `nil`.
+        case drawingToolChanged(DrawingTool?)
         /// A script on the page threw.
         case scriptError(String)
     }
@@ -47,7 +55,8 @@ enum VelaBridge {
         switch kind {
         case "bars":
             let message = try decode(BarsMessage.self)
-            let range = BarRequest.Range(from: message.from.map(date), to: message.to.map(date), limit: message.limit)
+            let range = BarRequest.Range(
+                from: message.from.map(Date.init(velaTime:)), to: message.to.map(Date.init(velaTime:)), limit: message.limit)
             return .bars(
                 BarRequest(
                     symbol: Symbol(message.ticker, source: message.source),
@@ -75,26 +84,39 @@ enum VelaBridge {
             return .marketChanged(Symbol(parsing: message.symbol), try parse(message.timeframe))
         case "priceStyle:change":
             let style = try decode(PriceStyleMessage.self).to
-            guard let seriesStyle = SeriesStyle(velaValue: style) else { throw corrupted("Unknown price style \(style).") }
-            return .seriesStyleChanged(seriesStyle)
+            guard let priceStyle = VelaPriceStyle(rawValue: style) else { throw corrupted("Unknown price style \(style).") }
+            return .seriesStyleChanged(priceStyle.seriesStyle)
         case "viewport:changed":
             let message = try decode(ViewportMessage.self)
             guard let from = message.from, let to = message.to else { return .visibleRangeChanged(nil) }
             guard from <= to else { throw corrupted("The visible range ends before it starts.") }
-            return .visibleRangeChanged(DateInterval(start: date(from), end: date(to)))
+            return .visibleRangeChanged(DateInterval(start: Date(velaTime: from), end: Date(velaTime: to)))
         case "crosshair":
             let message = try decode(CrosshairMessage.self)
             guard let time = message.time, let price = message.price else { return .crosshair(nil) }
             let bar = message.ohlc.map {
-                Bar(time: date($0.time), open: $0.open, high: $0.high, low: $0.low, close: $0.close, volume: $0.volume)
+                Bar(
+                    time: Date(velaTime: $0.time), open: $0.open, high: $0.high, low: $0.low, close: $0.close,
+                    volume: $0.volume)
             }
             return .crosshair(
                 Crosshair(
-                    time: date(time), price: price, pane: message.paneId.map(Pane.ID.init(rawValue:)), bar: bar,
-                    values: message.values ?? [:]))
+                    time: Date(velaTime: time), price: price, pane: message.paneId.map(Pane.ID.init(rawValue:)), bar: bar,
+                    values: (message.values ?? [:]).compactMapValues { $0 }))
         case "tap":
             let message = try decode(TapMessage.self)
-            return .tap(ChartTap(time: message.time.map(date), price: message.price, pane: message.paneId.map(Pane.ID.init(rawValue:))))
+            return .tap(
+                ChartTap(
+                    time: message.time.map(Date.init(velaTime:)), price: message.price,
+                    pane: message.paneId.map(Pane.ID.init(rawValue:))))
+        case "indicators":
+            return .indicatorsChanged(try decode(IndicatorsMessage.self).indicators.map(\.indicator))
+        case "drawings":
+            return .drawingsChanged(try decode(DrawingsMessage.self).drawings.map(\.drawing))
+        case "panes":
+            return .panesChanged(try decode(PanesMessage.self).panes.map(\.pane))
+        case "drawingTool":
+            return .drawingToolChanged(try decode(DrawingToolMessage.self).tool.map(DrawingTool.init(rawValue:)))
         case "jsError":
             return .scriptError(try decode(ScriptErrorMessage.self).message)
         default:
@@ -113,19 +135,43 @@ enum VelaBridge {
             case .regular: "desktop"
             default: "auto"
             }
+        let style = VelaSeriesStyle(setup.seriesStyle)
         return encode(
             StartPayload(
-                symbol: setup.symbol.description, timeframe: setup.timeframe.velaValue,
-                priceStyle: setup.seriesStyle.velaValue, theme: VelaTheme(setup.theme), layoutMode: layoutMode,
+                symbol: setup.symbol.description, timeframe: setup.timeframe.velaValue, priceStyle: style.priceStyle,
+                candles: style.candles, theme: VelaTheme(setup.theme), layoutMode: layoutMode,
                 timeframes: configuration.timeframes.map(\.velaValue), timezone: configuration.timeZone.identifier,
                 locale: configuration.locale.identifier(.bcp47),
                 sources: setup.sources.map { StartPayload.Source(name: $0.name, displayName: $0.displayName) },
                 debug: debug))
     }
 
-    /// The `setMarket` operation for `chartkit.perform`.
-    static func setMarketJSON(_ symbol: Symbol, _ timeframe: Timeframe, force: Bool) -> String {
-        encode(SetMarketOperation(symbol: symbol.description, timeframe: timeframe.velaValue, force: force))
+    /// The `chartkit.perform` payload that runs `command`.
+    ///
+    /// Throws `ChartError.Code.unsupported` for a command Vela does not run, or one holding a number that is
+    /// not finite.
+    static func performJSON(_ command: EngineCommand) throws(ChartError) -> String {
+        let operation = try Operation(command)
+        do {
+            return try checkedEncode(operation)
+        } catch {
+            throw ChartError(code: .unsupported, message: "\(command) holds a number that is not finite.")
+        }
+    }
+
+    /// The engine's reply to `command`, read from what `chartkit.perform` returned.
+    ///
+    /// Throws `DecodingError` when an add has no id or the catalog is malformed.
+    static func decodeReply(_ json: String?, to command: EngineCommand) throws -> EngineReply {
+        func decode<Reply: Decodable>(_: Reply.Type) throws -> Reply {
+            guard let json else { throw corrupted("The chart sent no reply to \(command).") }
+            return try JSONDecoder().decode(Reply.self, from: Data(json.utf8))
+        }
+        switch command {
+        case .addIndicator, .addDrawing: return .id(try decode(AddReply.self).id)
+        case .indicatorCatalog: return .catalog(try decode(CatalogReply.self).indicators.map(\.descriptor))
+        default: return .none
+        }
     }
 
     /// The reply to a bars request: `{"bars":[[time, open, high, low, close, volume?], …]}`, times in
@@ -184,7 +230,7 @@ enum VelaBridge {
         guard let row = try JSONDecoder().decode(DebugLastBarReply.self, from: Data(json.utf8)).bar else { return nil }
         guard row.count == 5 || row.count == 6 else { throw corrupted("A bar row holds \(row.count) numbers.") }
         return Bar(
-            time: date(row[0]), open: row[1], high: row[2], low: row[3], close: row[4],
+            time: Date(velaTime: row[0]), open: row[1], high: row[2], low: row[3], close: row[4],
             volume: row.count == 6 ? row[5] : nil)
     }
     #endif
@@ -205,26 +251,27 @@ enum VelaBridge {
         for bar in bars where bar.isFinite { latest[bar.time] = bar }
         let rows = latest.values.sorted { $0.time < $1.time }.map { bar in
             let volume = bar.volume.map { ",\(number($0))" } ?? ""
-            return "[\(number(bar.time.timeIntervalSince1970 * 1000)),\(number(bar.open)),\(number(bar.high)),"
+            return "[\(number(bar.time.velaTime)),\(number(bar.open)),\(number(bar.high)),"
                 + "\(number(bar.low)),\(number(bar.close))\(volume)]"
         }
         return "[" + rows.joined(separator: ",") + "]"
     }
 
     private nonisolated static func encode(_ value: some Encodable) -> String {
+        // The wire types hold only strings, finite numbers and booleans, which always encode.
+        try! checkedEncode(value)
+    }
+
+    /// Throws `EncodingError` for a number that is not finite.
+    private nonisolated static func checkedEncode(_ value: some Encodable) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        // The wire types hold only strings, finite numbers and booleans, which always encode.
-        return String(decoding: try! encoder.encode(value), as: UTF8.self)
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 
     /// A JSON number: whole values without a fraction, the rest in Swift's shortest round-trip form.
     private nonisolated static func number(_ value: Double) -> String {
         value.rounded() == value && abs(value) < 1e15 ? String(Int64(value)) : "\(value)"
-    }
-
-    private static func date(_ milliseconds: Double) -> Date {
-        Date(timeIntervalSince1970: milliseconds / 1000)
     }
 
     private static func parse(_ value: String) throws -> Timeframe {
@@ -270,22 +317,144 @@ nonisolated private extension Timeframe {
     }
 }
 
-nonisolated private extension SeriesStyle {
-    /// Vela draws hollow candles as candles; the hollow body is a renderer setting.
-    private static let velaValues: [SeriesStyle: String] = [
-        .candles: "candles", .hollowCandles: "candles", .bars: "bars", .heikinAshi: "heikinashi", .line: "line",
-        .lineWithMarkers: "linemarkers", .stepLine: "stepline", .area: "area", .baseline: "baseline", .columns: "columns",
-    ]
+/// Vela's price styles.
+private nonisolated enum VelaPriceStyle: String, Encodable {
+    case candles, bars, heikinashi, line, linemarkers, stepline, area, baseline, columns
 
-    var velaValue: String { Self.velaValues[self] ?? "candles" }
-
-    init?(velaValue: String) {
-        guard velaValue != "candles" else {
-            self = .candles
-            return
+    /// The series style Vela's style draws; its candles read as filled candles.
+    var seriesStyle: SeriesStyle {
+        switch self {
+        case .candles: .candles
+        case .bars: .bars
+        case .heikinashi: .heikinAshi
+        case .line: .line
+        case .linemarkers: .lineWithMarkers
+        case .stepline: .stepLine
+        case .area: .area
+        case .baseline: .baseline
+        case .columns: .columns
         }
-        guard let style = Self.velaValues.first(where: { $0.value == velaValue })?.key else { return nil }
-        self = style
+    }
+}
+
+/// A series style as Vela draws it: a price style, plus the candle look for the two candle styles.
+private nonisolated struct VelaSeriesStyle {
+    /// Vela's candle body settings, applied with `renderer.applyConfig({candles})`.
+    struct Candles: Encodable {
+        let bodyVisible: Bool
+        let borderVisible: Bool
+    }
+
+    let priceStyle: VelaPriceStyle
+    /// `nil` leaves Vela's candle settings as they are.
+    let candles: Candles?
+
+    init(_ style: SeriesStyle) {
+        let filled = Candles(bodyVisible: true, borderVisible: false)
+        let (priceStyle, candles): (VelaPriceStyle, Candles?) =
+            switch style.name {
+            case .candles: (.candles, filled)
+            case .hollowCandles: (.candles, Candles(bodyVisible: false, borderVisible: true))
+            case .bars: (.bars, nil)
+            case .heikinAshi: (.heikinashi, nil)
+            case .line: (.line, nil)
+            case .lineWithMarkers: (.linemarkers, nil)
+            case .stepLine: (.stepline, nil)
+            case .area: (.area, nil)
+            case .baseline: (.baseline, nil)
+            case .columns: (.columns, nil)
+            }
+        self.priceStyle = priceStyle
+        self.candles = candles
+    }
+}
+
+nonisolated private extension Date {
+    /// A time in Vela's epoch milliseconds.
+    init(velaTime: Double) {
+        self.init(timeIntervalSince1970: velaTime / 1000)
+    }
+
+    var velaTime: Double { timeIntervalSince1970 * 1000 }
+}
+
+nonisolated private extension ChartColor {
+    /// Reads CSS `#rrggbb` or `#rrggbbaa`, the form Vela stores colors in.
+    init?(velaValue: String) {
+        let digits = velaValue.dropFirst()
+        guard velaValue.first == "#", digits.count == 6 || digits.count == 8, digits.allSatisfy(\.isHexDigit),
+              let value = UInt32(digits, radix: 16)
+        else { return nil }
+        self = digits.count == 6 ? ChartColor(hex: value) : ChartColor(hex: value >> 8, opacity: Double(value & 0xFF) / 255)
+    }
+}
+
+/// The input types Vela's indicators declare.
+private nonisolated enum VelaInputType: String {
+    case int, float, bool, string, source, color, price, time, session, timeframe, symbol
+    case textArea = "text_area"
+
+    /// How ChartKit edits an input of this type; text with `options` is a choice among them.
+    @MainActor func kind(options: [String]?) -> IndicatorInput.Kind {
+        switch self {
+        case .int, .time: .int
+        case .float, .price: .double
+        case .bool: .bool
+        case .color: .color
+        case .string, .source, .session, .timeframe, .symbol, .textArea: options.map(IndicatorInput.Kind.choice) ?? .string
+        }
+    }
+}
+
+/// An indicator input value as Vela holds it: a number, text or a switch. Colors are CSS text.
+private nonisolated enum VelaInputValue: Codable {
+    case number(Double)
+    case text(String)
+    case flag(Bool)
+
+    @MainActor init(_ value: IndicatorValue) {
+        switch value {
+        case .int(let whole): self = .number(Double(whole))
+        case .double(let number): self = .number(number)
+        case .string(let text): self = .text(text)
+        case .bool(let flag): self = .flag(flag)
+        case .color(let color): self = .text(color.cssValue)
+        }
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let flag = try? container.decode(Bool.self) {
+            self = .flag(flag)
+        } else if let number = try? container.decode(Double.self) {
+            self = .number(number)
+        } else {
+            self = .text(try container.decode(String.self))
+        }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .number(let number): try container.encode(number)
+        case .text(let text): try container.encode(text)
+        case .flag(let flag): try container.encode(flag)
+        }
+    }
+
+    /// The value as ChartKit holds it for an input of `type`: whole numbers of a whole-number input become
+    /// `.int` and color text becomes `.color`. Without a type a number is a `.double`.
+    @MainActor func indicatorValue(for type: VelaInputType?) -> IndicatorValue {
+        switch self {
+        case .flag(let flag):
+            return .bool(flag)
+        case .number(let number):
+            guard type?.kind(options: nil) == .int, let whole = Int(exactly: number) else { return .double(number) }
+            return .int(whole)
+        case .text(let text):
+            guard type == .color, let color = ChartColor(velaValue: text) else { return .string(text) }
+            return .color(color)
+        }
     }
 }
 
@@ -361,7 +530,8 @@ private nonisolated struct CrosshairMessage: Decodable {
     let time: Double?
     let price: Double?
     let paneId: String?
-    let values: [String: Double]?
+    /// A value the page could not read arrives as `null` and is left out.
+    let values: [String: Double?]?
     let ohlc: OHLC?
 }
 
@@ -369,6 +539,108 @@ private nonisolated struct TapMessage: Decodable {
     let time: Double?
     let price: Double?
     let paneId: String?
+}
+
+private nonisolated struct IndicatorsMessage: Decodable {
+    let indicators: [VelaIndicator]
+}
+
+private nonisolated struct VelaIndicator: Decodable {
+    let id: String
+    let type: String
+    let title: String
+    let visible: Bool
+    let paneId: String
+    let inputs: [String: VelaInputValue]
+    let schema: [VelaInputSchema]
+
+    @MainActor var indicator: Indicator {
+        var types: [String: VelaInputType] = [:]
+        for input in schema { types[input.key] = VelaInputType(rawValue: input.type) }
+        return Indicator(
+            id: Indicator.ID(rawValue: id), kind: IndicatorKind(rawValue: type), title: title,
+            inputs: Dictionary(uniqueKeysWithValues: inputs.map { ($0.key, $0.value.indicatorValue(for: types[$0.key])) }),
+            schema: schema.map(\.input), isVisible: visible, pane: Pane.ID(rawValue: paneId))
+    }
+}
+
+/// One input as Vela's input schema describes it.
+private nonisolated struct VelaInputSchema: Decodable {
+    let key: String
+    let title: String
+    let type: String
+    let defval: VelaInputValue
+    let min: Double?
+    let max: Double?
+    let options: [String]?
+
+    /// An unknown type reads as text; a bound left out is unbounded.
+    @MainActor var input: IndicatorInput {
+        let type = VelaInputType(rawValue: self.type)
+        let lower = min ?? -.infinity, upper = max ?? .infinity
+        return IndicatorInput(
+            key: key, title: title, kind: type?.kind(options: options) ?? .string,
+            defaultValue: defval.indicatorValue(for: type),
+            range: (min == nil && max == nil) || lower > upper ? nil : lower...upper)
+    }
+}
+
+private nonisolated struct DrawingsMessage: Decodable {
+    let drawings: [VelaDrawing]
+}
+
+private nonisolated struct VelaDrawing: Decodable {
+    let id: String
+    let type: String
+    let paneId: String
+    let anchors: [VelaPoint]
+    let locked: Bool
+    let visible: Bool
+
+    @MainActor var drawing: Drawing {
+        Drawing(
+            id: Drawing.ID(rawValue: id), tool: DrawingTool(rawValue: type), pane: Pane.ID(rawValue: paneId),
+            anchors: anchors.map(\.point), isLocked: locked, isVisible: visible)
+    }
+}
+
+private nonisolated struct VelaPoint: Codable {
+    let time: Double
+    let price: Double
+
+    @MainActor init(_ point: ChartPoint) {
+        time = point.time.velaTime
+        price = point.price
+    }
+
+    @MainActor var point: ChartPoint { ChartPoint(time: Date(velaTime: time), price: price) }
+}
+
+private nonisolated struct PanesMessage: Decodable {
+    let panes: [VelaPane]
+}
+
+private nonisolated struct VelaPane: Decodable {
+    enum Kind: String, Decodable {
+        case price, study
+    }
+
+    let id: String
+    let kind: Kind
+    let collapsed: Bool
+    /// Left out by a renderer that does not size panes; every pane then weighs 1.
+    let heightWeight: Double?
+    let indicators: [String]
+
+    @MainActor var pane: Pane {
+        Pane(
+            id: Pane.ID(rawValue: id), kind: kind == .price ? .price : .study, isCollapsed: collapsed,
+            heightWeight: heightWeight ?? 1, indicators: indicators.map(Indicator.ID.init(rawValue:)))
+    }
+}
+
+private nonisolated struct DrawingToolMessage: Decodable {
+    let tool: String?
 }
 
 private nonisolated struct ScriptErrorMessage: Decodable {
@@ -383,7 +655,8 @@ private nonisolated struct StartPayload: Encodable {
 
     let symbol: String
     let timeframe: String
-    let priceStyle: String
+    let priceStyle: VelaPriceStyle
+    let candles: VelaSeriesStyle.Candles?
     let theme: VelaTheme
     let layoutMode: String
     let timeframes: [String]
@@ -429,11 +702,110 @@ private nonisolated enum VelaTheme: Encodable {
     }
 }
 
-private nonisolated struct SetMarketOperation: Encodable {
-    let op = "setMarket"
-    let symbol: String
-    let timeframe: String
-    let force: Bool
+/// One `chartkit.perform` operation: the op that runs a command, and its fields in Vela's values.
+private nonisolated struct Operation: Encodable {
+    private enum Field: String, CodingKey {
+        case op, symbol, timeframe, force, priceStyle, candles, theme, from, to, preset, bars, type, inputs, id
+        case visible, target, tool, paneId, anchors, locked, direction, collapsed, weight
+    }
+
+    private let op: String
+    /// A `nil` value leaves its field out.
+    private let fields: KeyValuePairs<Field, (any Encodable)?>
+
+    private init(_ op: String, _ fields: KeyValuePairs<Field, (any Encodable)?> = [:]) {
+        self.op = op
+        self.fields = fields
+    }
+
+    /// Throws `ChartError.Code.unsupported` for a command Vela does not run.
+    @MainActor init(_ command: EngineCommand) throws(ChartError) {
+        switch command {
+        case .setMarket(let symbol, let timeframe, let force):
+            self.init("setMarket", [.symbol: symbol.description, .timeframe: timeframe.velaValue, .force: force])
+        case .setSeriesStyle(let style):
+            let style = VelaSeriesStyle(style)
+            self.init("setPriceStyle", [.priceStyle: style.priceStyle, .candles: style.candles])
+        case .setTheme(let theme):
+            self.init("setTheme", [.theme: VelaTheme(theme)])
+        case .indicatorCatalog:
+            self.init("indicatorCatalog")
+        case .addIndicator(let spec):
+            self.init("addIndicator", [.type: spec.kind.rawValue, .inputs: spec.inputs.mapValues(VelaInputValue.init)])
+        case .updateIndicator(let id, let inputs):
+            self.init("updateIndicator", [.id: id.rawValue, .inputs: inputs.mapValues(VelaInputValue.init)])
+        case .setIndicatorVisible(let id, let isVisible):
+            self.init("setIndicatorVisible", [.id: id.rawValue, .visible: isVisible])
+        case .moveIndicator(let id, let placement):
+            self.init("moveIndicator", [.id: id.rawValue, .target: MoveTarget(placement)])
+        case .removeIndicator(let id):
+            self.init("removeIndicator", [.id: id.rawValue])
+        case .beginDrawing(let tool):
+            self.init("beginDrawing", [.tool: tool.rawValue])
+        case .cancelDrawing:
+            self.init("cancelDrawing")
+        case .addDrawing(let tool, let anchors, let pane):
+            self.init("addDrawing", [.tool: tool.rawValue, .paneId: pane.rawValue, .anchors: anchors.map(VelaPoint.init)])
+        case .moveDrawing(let id, let anchors):
+            self.init("moveDrawing", [.id: id.rawValue, .anchors: anchors.map(VelaPoint.init)])
+        case .setDrawingLocked(let id, let isLocked):
+            self.init("setDrawingLocked", [.id: id.rawValue, .locked: isLocked])
+        case .setDrawingVisible(let id, let isVisible):
+            self.init("setDrawingVisible", [.id: id.rawValue, .visible: isVisible])
+        case .removeDrawing(let id):
+            self.init("removeDrawing", [.id: id.rawValue])
+        case .removeAllDrawings:
+            self.init("removeAllDrawings")
+        case .undoDrawing:
+            self.init("undo")
+        case .redoDrawing:
+            self.init("redo")
+        case .movePane(let id, let direction):
+            let direction =
+                switch direction {
+                case .up: "up"
+                case .down: "down"
+                }
+            self.init("movePane", [.id: id.rawValue, .direction: direction])
+        case .removePane(let id):
+            self.init("removePane", [.id: id.rawValue])
+        case .setPaneCollapsed(let id, let isCollapsed):
+            self.init("setPaneCollapsed", [.id: id.rawValue, .collapsed: isCollapsed])
+        case .setPaneHeightWeight(let id, let weight):
+            self.init("setPaneHeightWeight", [.id: id.rawValue, .weight: weight])
+        case .showRange(let range):
+            self.init("showRange", [.from: range.start.velaTime, .to: range.end.velaTime])
+        case .showPreset(let preset):
+            self.init("showPreset", [.preset: preset.rawValue])
+        case .scroll(let bars):
+            self.init("scroll", [.bars: bars])
+        case .scrollToLatest:
+            self.init("scrollToLatest")
+        case .snapshot, .restore:
+            throw ChartError(code: .unsupported, message: "The Vela engine does not take or restore snapshots.")
+        }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: Field.self)
+        try container.encode(op, forKey: .op)
+        for case (let field, let value?) in fields {
+            try container.encode(value, forKey: field)
+        }
+    }
+
+    /// Vela's indicator move target: an existing pane by id, or a new pane below the others.
+    private struct MoveTarget: Encodable {
+        let pane: String?
+        let newPane: Bool?
+
+        @MainActor init(_ placement: IndicatorPlacement) {
+            switch placement {
+            case .pane(let id): (pane, newPane) = (id.rawValue, nil)
+            case .newPane: (pane, newPane) = (nil, true)
+            }
+        }
+    }
 }
 
 #if DEBUG
@@ -457,6 +829,28 @@ private nonisolated struct UnavailableReply: Encodable {
 
 private nonisolated struct ErrorReply: Encodable {
     let error: String
+}
+
+private nonisolated struct AddReply: Decodable {
+    let id: String
+}
+
+private nonisolated struct CatalogReply: Decodable {
+    struct Entry: Decodable {
+        let type: String
+        let title: String
+        let multiInstance: Bool
+        let beta: Bool
+        let inputs: [VelaInputSchema]
+
+        @MainActor var descriptor: IndicatorDescriptor {
+            IndicatorDescriptor(
+                kind: IndicatorKind(rawValue: type), title: title, allowsMultiple: multiInstance, isBeta: beta,
+                inputs: inputs.map(\.input))
+        }
+    }
+
+    let indicators: [Entry]
 }
 
 private nonisolated struct SymbolsReply: Encodable {

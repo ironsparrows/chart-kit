@@ -203,12 +203,6 @@ struct VelaBridgeTests {
             ])
     }
 
-    @Test func `a market change becomes a setMarket operation`() {
-        #expect(
-            VelaBridge.setMarketJSON("B:X", .fourHours, force: true)
-                == #"{"force":true,"op":"setMarket","symbol":"B:X","timeframe":"240"}"#)
-    }
-
     private func pretty(_ json: String) throws -> String {
         let object = try JSONSerialization.jsonObject(with: Data(json.utf8))
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
