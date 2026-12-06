@@ -151,8 +151,21 @@ import WebKit
         try await until(timeout: .seconds(5)) { engine == nil && webView == nil }
     }
 
+    @Test func `releasing the controller cancels a slow history request`() async throws {
+        weak var engine: (any ChartEngine)?
+        let source = MemorySource(name: "mem", bars: .hourly(count: 100))
+        source.holdsRequests = true
+        do {
+            let controller = chart(ChartController(dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour))
+            await controller.start()
+            try await until { !source.requests.isEmpty }
+            engine = controller.engine
+        }
+        try await until(timeout: .seconds(5)) { engine == nil }
+    }
+
     /// Gives the chart a size, as a view on screen would have.
-    private func chart(_ controller: ChartController) -> ChartController {
+    func chart(_ controller: ChartController) -> ChartController {
         controller.engine.platformView.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
         return controller
     }

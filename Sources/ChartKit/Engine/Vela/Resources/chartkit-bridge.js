@@ -6,6 +6,8 @@
   const subscriptions = new Map();
   let nextSubscription = 1;
   let chart = null;
+  // Operations for tests, registered only when Swift starts a debug build.
+  let debugOperations = {};
 
   async function post(message) {
     const reply = await native.postMessage(JSON.stringify(message));
@@ -102,6 +104,16 @@
     post(range == null ? { kind: 'viewport:changed' } : { kind: 'viewport:changed', from: range.from, to: range.to });
   }
 
+  // Vela has no public reader for the bars it holds, so this reads the series its orchestrator keeps.
+  function debugLastBar() {
+    const bars = chart.orchestrator.rawBars;
+    const bar = bars[bars.length - 1];
+    if (bar === undefined) return JSON.stringify({ bar: null });
+    const row = [bar.time, bar.open, bar.high, bar.low, bar.close];
+    if (bar.volume !== undefined) row.push(bar.volume);
+    return JSON.stringify({ bar: row });
+  }
+
   window.chartkit = {
     post,
 
@@ -133,7 +145,10 @@
       });
       chart = workspace.chart;
       forwardEvents();
-      if (options.debug) window.chartkit.debug = { workspace, subscriptions };
+      if (options.debug) {
+        window.chartkit.debug = { workspace, subscriptions };
+        debugOperations = { debugLastBar };
+      }
       return null;
     },
 
@@ -145,6 +160,7 @@
           await chart.setMarket({ symbol: operation.symbol, timeframe: operation.timeframe, force: operation.force });
           return null;
         default:
+          if (Object.hasOwn(debugOperations, operation.op)) return debugOperations[operation.op](operation);
           throw new Error(`Unknown operation ${operation.op}`);
       }
     },

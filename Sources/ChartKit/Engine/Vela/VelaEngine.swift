@@ -19,6 +19,8 @@ final class VelaEngine: ChartEngine {
     var name: String { Self.name }
     var platformView: PlatformView { host.webView }
     let events: AsyncStream<EngineEvent>
+    /// The live streams the page subscribed to.
+    let liveBars: LiveBars
 
     private let continuation: AsyncStream<EngineEvent>.Continuation
     private let host: WebViewHost
@@ -27,6 +29,9 @@ final class VelaEngine: ChartEngine {
     private var openURL: (@MainActor @Sendable (URL) -> Void)?
     /// Whether page messages are handled; a stopped engine drops them.
     private var isRunning = false
+    /// Source calls answering page requests, cancelled when the engine stops.
+    private var sourceCalls: [Int: Task<(reply: String, failure: (any Error)?), Never>] = [:]
+    private var nextSourceCall = 0
 
     init() {
         (events, continuation) = AsyncStream.makeStream()
@@ -35,6 +40,7 @@ final class VelaEngine: ChartEngine {
             onMessage: { await engine?.receive($0) },
             onOpenURL: { engine?.openURL?($0) },
             onTerminate: { engine?.webContentTerminated() })
+        liveBars = LiveBars(push: { await engine?.pushLive($0) })
         engine = self
     }
 
@@ -63,6 +69,9 @@ final class VelaEngine: ChartEngine {
 
     func stop() {
         isRunning = false
+        liveBars.cancelAll()
+        for call in sourceCalls.values { call.cancel() }
+        sourceCalls = [:]
         host.webView.stopLoading()
     }
 
@@ -83,6 +92,15 @@ final class VelaEngine: ChartEngine {
         _ = try await host.call(.push, json: VelaBridge.pushJSON(batches))
     }
 
+    private func pushLive(_ batches: [(id: Int, bars: [Bar])]) async {
+        guard isRunning else { return }
+        do {
+            try await push(batches)
+        } catch {
+            logger.error("Live bars did not reach the chart: \(error.message, privacy: .public)")
+        }
+    }
+
     // MARK: - Page messages
 
     /// Answers a data request with its reply, or folds an event into `events`. Malformed messages are logged
@@ -100,7 +118,8 @@ final class VelaEngine: ChartEngine {
         case .bars(let request): return await barsReply(for: request)
         case .symbols(let name): return await symbolsReply(from: name)
         case .symbolInfo(let symbol): return await symbolInfoReply(for: symbol)
-        case .subscribe, .unsubscribe: return nil
+        case .subscribe(let id, let symbol, let timeframe): subscribe(id: id, symbol: symbol, timeframe: timeframe)
+        case .unsubscribe(let id): liveBars.unsubscribe(id: id)
         case .loadStarted: continuation.yield(.loading)
         case .loadEnded(let barCount): continuation.yield(.loaded(barCount: barCount))
         case .ready: continuation.yield(.ready)
@@ -117,7 +136,7 @@ final class VelaEngine: ChartEngine {
     /// Fetches history off the main actor. A thrown error goes to `events`; an unavailable timeframe does not.
     private func barsReply(for request: BarRequest) async -> String {
         guard let source = source(named: request.symbol.source) else { return unknownSource(request.symbol.source) }
-        let (reply, failure) = await Self.reply { VelaBridge.encodeBars(try await source.bars(for: request)) }
+        let (reply, failure) = await answer { VelaBridge.encodeBars(try await source.bars(for: request)) }
         if let failure, isRunning {
             continuation.yield(
                 .dataSourceFailed(
@@ -129,20 +148,33 @@ final class VelaEngine: ChartEngine {
 
     private func symbolsReply(from name: String) async -> String {
         guard let source = source(named: name) else { return unknownSource(name) }
-        let (reply, failure) = await Self.reply { VelaBridge.symbolsJSON(try await source.symbols()) }
+        let (reply, failure) = await answer { VelaBridge.symbolsJSON(try await source.symbols()) }
         if let failure { logger.error("\(source.name, privacy: .public) symbols failed: \(String(describing: failure))") }
         return reply
     }
 
     private func symbolInfoReply(for symbol: Symbol) async -> String {
         guard let source = source(named: symbol.source) else { return unknownSource(symbol.source) }
-        let (reply, failure) = await Self.reply { VelaBridge.symbolInfoReplyJSON(try await source.symbolInfo(for: symbol)) }
+        let (reply, failure) = await answer { VelaBridge.symbolInfoReplyJSON(try await source.symbolInfo(for: symbol)) }
         if let failure { logger.error("\(symbol, privacy: .public) info failed: \(String(describing: failure))") }
         return reply
     }
 
+    /// Runs a source call in a task that `stop` cancels, so a slow source cannot outlive the chart.
+    private func answer(
+        _ call: @escaping @Sendable () async throws -> String
+    ) async -> (reply: String, failure: (any Error)?) {
+        let id = nextSourceCall
+        nextSourceCall += 1
+        let task = Task { await Self.reply(call) }
+        sourceCalls[id] = task
+        defer { sourceCalls[id] = nil }
+        return await task.value
+    }
+
     /// Runs a source call and encodes its answer off the main actor. `MarketDataError.timeframeUnavailable`
-    /// becomes Vela's unavailable reply; any other error becomes an error reply and is returned too.
+    /// becomes Vela's unavailable reply; any other error becomes an error reply and is returned too, unless the
+    /// call was cancelled.
     @concurrent
     private nonisolated static func reply(
         _ answer: @Sendable () async throws -> String
@@ -152,7 +184,21 @@ final class VelaEngine: ChartEngine {
         } catch MarketDataError.timeframeUnavailable(let finest, let suggested) {
             return (VelaBridge.unavailableJSON(finest: finest, suggested: suggested), nil)
         } catch {
-            return (VelaBridge.errorJSON(error.localizedDescription), error)
+            return (VelaBridge.errorJSON(error.localizedDescription), Task.isCancelled ? nil : error)
+        }
+    }
+
+    // MARK: - Live bars
+
+    private func subscribe(id: Int, symbol: Symbol, timeframe: Timeframe) {
+        guard let source = source(named: symbol.source) else {
+            logger.error("No data source is named \(symbol.source ?? "", privacy: .public); \(symbol) streams nothing.")
+            return
+        }
+        liveBars.subscribe(id: id, source: source, symbol: symbol, timeframe: timeframe) { [weak self] error in
+            guard let self, isRunning else { return }
+            continuation.yield(
+                .dataSourceFailed(DataSourceFailure(source: source.name, symbol: symbol, timeframe: timeframe, error: error)))
         }
     }
 
@@ -176,8 +222,19 @@ final class VelaEngine: ChartEngine {
 
     private func webContentTerminated() {
         isRunning = false
+        liveBars.cancelAll()
         continuation.yield(.failed(ChartError(code: .webContentFailed, message: "The chart's web content process ended.")))
     }
+
+    #if DEBUG
+    // MARK: - Debug
+
+    /// The newest bar the chart holds, or `nil` before any has loaded.
+    func debugLastBar() async throws -> Bar? {
+        let reply = try await host.call(.perform, json: VelaBridge.debugLastBarJSON())
+        return try VelaBridge.decodeDebugLastBar(reply ?? "")
+    }
+    #endif
 
     private static var isDebug: Bool {
         #if DEBUG

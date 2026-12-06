@@ -12,7 +12,15 @@ nonisolated final class MemorySource: MarketDataSource, Sendable {
         var bars: [Bar]
         var requests: [BarRequest] = []
         var error: (any Error)?
-        var liveContinuation: AsyncThrowingStream<Bar, any Error>.Continuation?
+        var holdsRequests = false
+        var liveStreams: [LiveStream] = []
+        var liveTerminations = 0
+    }
+
+    private struct LiveStream {
+        let symbol: Symbol
+        let continuation: AsyncThrowingStream<Bar, any Error>.Continuation
+        var isOpen = true
     }
 
     init(name: String, bars: [Bar] = []) {
@@ -29,14 +37,38 @@ nonisolated final class MemorySource: MarketDataSource, Sendable {
         set { state.withLock { $0.error = newValue } }
     }
 
-    /// The continuation of the latest live stream: yield bars into it or finish it with an error.
-    var liveContinuation: AsyncThrowingStream<Bar, any Error>.Continuation? {
-        state.withLock { $0.liveContinuation }
+    /// While true, a bars request is recorded and then waits until its task is cancelled.
+    var holdsRequests: Bool {
+        get { state.withLock { $0.holdsRequests } }
+        set { state.withLock { $0.holdsRequests = newValue } }
     }
 
+    /// The continuation of the latest live stream: yield bars into it or finish it with an error.
+    var liveContinuation: AsyncThrowingStream<Bar, any Error>.Continuation? {
+        state.withLock { $0.liveStreams.last?.continuation }
+    }
+
+    /// The continuation of the latest live stream opened for `symbol`.
+    func liveContinuation(for symbol: Symbol) -> AsyncThrowingStream<Bar, any Error>.Continuation? {
+        state.withLock { $0.liveStreams.last { $0.symbol == symbol }?.continuation }
+    }
+
+    /// The symbol of every live stream opened, in order.
+    var liveSymbols: [Symbol] { state.withLock { $0.liveStreams.map(\.symbol) } }
+
+    /// The symbols of the live streams that have not ended.
+    var openLiveSymbols: [Symbol] { state.withLock { $0.liveStreams.filter(\.isOpen).map(\.symbol) } }
+
+    /// How many live streams have ended, by cancellation or by finishing.
+    var liveTerminations: Int { state.withLock { $0.liveTerminations } }
+
     func bars(for request: BarRequest) async throws -> [Bar] {
-        try state.withLock { state in
+        let holds = state.withLock { state in
             state.requests.append(request)
+            return state.holdsRequests
+        }
+        if holds { try await Task.sleep(for: .seconds(86_400)) }
+        return try state.withLock { state in
             if let error = state.error { throw error }
             let range = request.range
             let inRange = state.bars.filter { bar in
@@ -48,7 +80,16 @@ nonisolated final class MemorySource: MarketDataSource, Sendable {
 
     func liveBars(for symbol: Symbol, timeframe: Timeframe) -> AsyncThrowingStream<Bar, any Error> {
         let (stream, continuation) = AsyncThrowingStream<Bar, any Error>.makeStream()
-        state.withLock { $0.liveContinuation = continuation }
+        let index = state.withLock { state in
+            state.liveStreams.append(LiveStream(symbol: symbol, continuation: continuation))
+            return state.liveStreams.count - 1
+        }
+        continuation.onTermination = { [weak self] _ in
+            self?.state.withLock { state in
+                state.liveStreams[index].isOpen = false
+                state.liveTerminations += 1
+            }
+        }
         return stream
     }
 }

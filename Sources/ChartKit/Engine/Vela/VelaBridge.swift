@@ -170,6 +170,25 @@ enum VelaBridge {
         encode(VelaSymbolInfo(info))
     }
 
+    #if DEBUG
+    // MARK: - Debug
+
+    /// The `debugLastBar` operation for `chartkit.perform`. The page runs it only after a debug start.
+    static func debugLastBarJSON() -> String {
+        encode(DebugOperation(op: "debugLastBar"))
+    }
+
+    /// The bar in a `debugLastBar` reply, `{"bar":[time, open, high, low, close, volume?]}`, or `nil` when the
+    /// chart holds none.
+    static func decodeDebugLastBar(_ json: String) throws -> Bar? {
+        guard let row = try JSONDecoder().decode(DebugLastBarReply.self, from: Data(json.utf8)).bar else { return nil }
+        guard row.count == 5 || row.count == 6 else { throw corrupted("A bar row holds \(row.count) numbers.") }
+        return Bar(
+            time: date(row[0]), open: row[1], high: row[2], low: row[3], close: row[4],
+            volume: row.count == 6 ? row[5] : nil)
+    }
+    #endif
+
     // MARK: - Timeframes
 
     /// The Vela value of `timeframe`, such as `"60"` for one hour.
@@ -416,6 +435,16 @@ private nonisolated struct SetMarketOperation: Encodable {
     let timeframe: String
     let force: Bool
 }
+
+#if DEBUG
+private nonisolated struct DebugOperation: Encodable {
+    let op: String
+}
+
+private nonisolated struct DebugLastBarReply: Decodable {
+    let bar: [Double]?
+}
+#endif
 
 private nonisolated struct UnavailableReply: Encodable {
     struct Hints: Encodable {
