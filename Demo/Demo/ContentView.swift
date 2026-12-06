@@ -3,13 +3,9 @@ import SwiftUI
 
 /// The demo's market screen: one chart over Hyperliquid and an offline synthetic source.
 struct ContentView: View {
-    @State private var controller: ChartController
-    @State private var notice: String?
+    let controller: ChartController
+    @State private var notice: Notice?
     @State private var screenshot: Screenshot?
-
-    init(controller: ChartController? = nil) {
-        _controller = State(initialValue: controller ?? .demo)
-    }
 
     var body: some View {
         NavigationStack {
@@ -17,18 +13,19 @@ struct ContentView: View {
                 .ignoresSafeArea(edges: .bottom)
                 .toolbar {
                     DemoActions(
-                        controller: controller, onError: { notice = $0 }, onScreenshot: { screenshot = Screenshot(image: $0) })
+                        controller: controller, onError: { show($0) },
+                        onScreenshot: { screenshot = Screenshot(image: $0) })
                 }
         }
         .task {
             for await failure in controller.dataSourceErrors() {
-                notice = "\(failure.source): \(failure.message)"
+                show("\(failure.source): \(failure.message)")
             }
         }
-        .alert("Chart", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+        .alert("Chart", isPresented: Binding(presenting: $notice), presenting: notice) { _ in
             Button("OK") {}
-        } message: {
-            Text(notice ?? "")
+        } message: { notice in
+            Text(notice.message)
         }
         .sheet(item: $screenshot) { screenshot in
             NavigationStack {
@@ -37,10 +34,37 @@ struct ContentView: View {
                     .scaledToFit()
                     .padding()
                     .toolbar {
-                        ShareLink(item: screenshot.image, preview: SharePreview("Chart screenshot", image: screenshot.image))
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { self.screenshot = nil }
+                        }
+                        ToolbarItem(placement: .primaryAction) {
+                            ShareLink(
+                                item: screenshot.image,
+                                preview: SharePreview("Chart screenshot", image: screenshot.image))
+                        }
                     }
             }
+            #if os(macOS)
+            .frame(minWidth: 480, minHeight: 360)
+            #endif
         }
+    }
+
+    /// Shows `message`, unless the alert already shows it: a failing source repeats itself.
+    private func show(_ message: String) {
+        guard notice?.message != message else { return }
+        notice = Notice(message: message)
+    }
+}
+
+private struct Notice: Identifiable {
+    let id = UUID()
+    let message: String
+}
+
+extension Binding where Value == Bool {
+    fileprivate init(presenting item: Binding<Notice?>) {
+        self.init(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
     }
 }
 
@@ -50,19 +74,7 @@ private struct Screenshot: Identifiable {
     let image: Image
 }
 
-extension ChartController {
-    /// Hyperliquid and offline data on BTC, with the chart's state kept between launches.
-    static var demo: ChartController {
-        ChartController(
-            dataSources: [HyperliquidSource(), SyntheticSource()],
-            symbol: "HYPERLIQUID:BTC",
-            timeframe: .oneHour,
-            configuration: .init(
-                initialIndicators: [.volume, .rsi()],
-                stateStore: .file(at: .applicationSupportDirectory.appending(path: "ChartKitDemo/chart.json"))))
-    }
-}
-
 #Preview {
-    ContentView(controller: ChartController(dataSource: SyntheticSource(), symbol: "DEMO:RANDOM", timeframe: .oneHour))
+    ContentView(
+        controller: ChartController(dataSource: SyntheticSource(), symbol: "DEMO:RANDOM", timeframe: .oneHour))
 }

@@ -78,8 +78,8 @@ nonisolated struct HyperliquidSource: MarketDataSource {
         let interval = try Self.interval(for: request.timeframe)
         let span = Self.seconds(request.timeframe)
         let end = request.range.to ?? Date.now
-        let limit = min(request.range.limit ?? (request.range.from == nil ? Self.defaultLimit : Self.maxCandles),
-                        Self.maxCandles)
+        let limit = max(0, min(request.range.limit ?? (request.range.from == nil ? Self.defaultLimit : Self.maxCandles),
+                               Self.maxCandles))
         // One extra bar covers a partial bucket.
         let start = request.range.from ?? end.addingTimeInterval(-Double(limit + 1) * span)
         do {
@@ -87,7 +87,7 @@ nonisolated struct HyperliquidSource: MarketDataSource {
                 Hyperliquid.Coin(request.symbol.ticker), interval: interval, from: start, to: end)
             let bars = candles.map(Self.bar).sorted { $0.time < $1.time }
                 .filter { $0.time >= start && $0.time <= end }
-            return Array(bars.suffix(limit))
+            return Array(request.range.from == nil ? bars.suffix(limit) : bars.prefix(limit))
         } catch let error as Hyperliquid.ClientError
             where error.reason == .unknownCoin || error.reason == .unsupportedMarket {
             throw MarketDataError.symbolNotFound(request.symbol)

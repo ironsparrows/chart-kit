@@ -10,41 +10,71 @@ nonisolated struct SyntheticSource: MarketDataSource {
     let name = "DEMO"
     let displayName = "Demo"
 
-    /// Ticker to seed. The seed shifts the walk so each symbol looks different.
-    private static let seeds: [String: UInt64] = ["RANDOM": 1, "DRIFT": 2]
+    /// The walks on offer; each ticker is one case.
+    private enum Series: String, CaseIterable {
+        case random = "RANDOM"
+        case drift = "DRIFT"
+
+        /// Shifts the walk so each series looks different.
+        var seed: UInt64 {
+            switch self {
+            case .random: 1
+            case .drift: 2
+            }
+        }
+
+        /// Price added per day on top of the waves.
+        var drift: Double {
+            switch self {
+            case .random: 0
+            case .drift: 0.5
+            }
+        }
+
+        var summary: String {
+            switch self {
+            case .random: "Random walk"
+            case .drift: "Random walk with an upward drift"
+            }
+        }
+
+        init?(_ symbol: Symbol) { self.init(rawValue: symbol.ticker) }
+    }
     private static let defaultLimit = 300
     private static let samplesPerBar = 24
 
     // MARK: - Symbols
 
     func symbols() async throws -> [SymbolInfo] {
-        Self.seeds.keys.sorted().map(info)
+        Series.allCases.map(info)
     }
 
     func symbolInfo(for symbol: Symbol) async throws -> SymbolInfo? {
-        Self.seeds[symbol.ticker] == nil ? nil : info(symbol.ticker)
+        Series(symbol).map(info)
     }
 
-    private func info(_ ticker: String) -> SymbolInfo {
+    private func info(_ series: Series) -> SymbolInfo {
         SymbolInfo(
-            symbol: Symbol(ticker, source: name), name: "\(ticker.capitalized) random walk",
+            symbol: Symbol(series.rawValue, source: name), name: series.summary,
             exchange: displayName, kind: .crypto, priceIncrement: 0.01,
             timeframes: SupportedTimeframes(finest: .minutes(1), preferred: .oneHour))
     }
 
     // MARK: - History
 
+    /// Oldest first. With `range.from` it starts at the bar holding `from`; without, it returns the latest
+    /// `limit` bars up to `range.to`. Nothing later than now is drawn.
     func bars(for request: BarRequest) async throws -> [Bar] {
-        let seed = try Self.seed(for: request.symbol)
+        let series = try Self.series(for: request.symbol)
         let span = Self.seconds(request.timeframe)
-        let end = request.range.to ?? Date.now
-        let limit = request.range.limit ?? Self.defaultLimit
+        let end = min((request.range.to ?? .now).timeIntervalSince1970, Date.now.timeIntervalSince1970)
+        let limit = max(request.range.limit ?? Self.defaultLimit, 0)
         let firstBucket = request.range.from.map { Self.bucket(of: $0, span: span) }
-            ?? Self.bucket(of: end, span: span) - Double(limit - 1) * span
+            ?? Self.bucket(of: Date(timeIntervalSince1970: end), span: span) - Double(max(limit - 1, 0)) * span
         var bars: [Bar] = []
         var start = firstBucket
-        while start <= end.timeIntervalSince1970, bars.count < max(limit, 0) {
-            bars.append(Self.bar(seed: seed, start: start, span: span, until: start + span))
+        while start <= end, bars.count < limit {
+            bars.append(Self.bar(series: series, start: start, span: span, until: min(start + span, end)))
             start += span
         }
         return bars
@@ -55,8 +85,8 @@ nonisolated struct SyntheticSource: MarketDataSource {
     /// Yields the forming bar about once per second; a new bar starts when the bucket rolls over.
     func liveBars(for symbol: Symbol, timeframe: Timeframe) -> AsyncThrowingStream<Bar, any Error> {
         AsyncThrowingStream { continuation in
-            let seed: UInt64
-            do { seed = try Self.seed(for: symbol) } catch {
+            let series: Series
+            do { series = try Self.series(for: symbol) } catch {
                 continuation.finish(throwing: error)
                 return
             }
@@ -65,7 +95,7 @@ nonisolated struct SyntheticSource: MarketDataSource {
                 while !Task.isCancelled {
                     let now = Date.now.timeIntervalSince1970
                     let start = Self.bucket(of: Date(timeIntervalSince1970: now), span: span)
-                    continuation.yield(Self.bar(seed: seed, start: start, span: span, until: now))
+                    continuation.yield(Self.bar(series: series, start: start, span: span, until: now))
                     try? await Task.sleep(for: .seconds(1))
                 }
                 continuation.finish()
@@ -76,9 +106,9 @@ nonisolated struct SyntheticSource: MarketDataSource {
 
     // MARK: - Prices
 
-    private static func seed(for symbol: Symbol) throws -> UInt64 {
-        guard let seed = seeds[symbol.ticker] else { throw MarketDataError.symbolNotFound(symbol) }
-        return seed
+    private static func series(for symbol: Symbol) throws -> Series {
+        guard let series = Series(symbol) else { throw MarketDataError.symbolNotFound(symbol) }
+        return series
     }
 
     private static func seconds(_ timeframe: Timeframe) -> Double {
@@ -90,25 +120,30 @@ nonisolated struct SyntheticSource: MarketDataSource {
     }
 
     /// The bar opening at `start`, drawn from the price path up to `until` (`start + span` for a closed bar).
-    private static func bar(seed: UInt64, start: Double, span: Double, until: Double) -> Bar {
+    private static func bar(series: Series, start: Double, span: Double, until: Double) -> Bar {
         let covered = max(until - start, 0)
-        let prices = (0...samplesPerBar).map { price(seed: seed, at: start + covered * Double($0) / Double(samplesPerBar)) }
-        let volume = 50 + 450 * noise(seed &+ 99, Int(start / span)) * (1 + abs(prices.last! - prices[0]))
-        return Bar(
-            time: Date(timeIntervalSince1970: start), open: prices[0], high: prices.max()!,
-            low: prices.min()!, close: prices.last!, volume: volume * covered / span)
+        let open = price(series, at: start)
+        var bar = Bar(time: Date(timeIntervalSince1970: start), open: open, high: open, low: open, close: open)
+        for step in 1...samplesPerBar {
+            let price = price(series, at: start + covered * Double(step) / Double(samplesPerBar))
+            bar.high = max(bar.high, price)
+            bar.low = min(bar.low, price)
+            bar.close = price
+        }
+        let activity = 50 + 450 * noise(series.seed &+ 99, Int(start / span)) * (1 + abs(bar.close - open))
+        bar.volume = activity * covered / span
+        return bar
     }
 
     /// A smooth walk: two slow waves plus value noise on a one-minute lattice.
-    private static func price(seed: UInt64, at time: Double) -> Double {
+    private static func price(_ series: Series, at time: Double) -> Double {
         let lattice = time / 60
         let cell = Int(lattice.rounded(.down))
         let fraction = lattice - Double(cell)
         let blend = fraction * fraction * (3 - 2 * fraction)
-        let jitter = noise(seed, cell) * (1 - blend) + noise(seed, cell + 1) * blend
-        let drift = seed == 2 ? time / 86_400 * 0.5 : 0
-        return 1_000 + 80 * sin(time / 86_400 * 2 + Double(seed)) + 25 * sin(time / 5_400)
-            + 6 * (jitter - 0.5) + drift
+        let jitter = noise(series.seed, cell) * (1 - blend) + noise(series.seed, cell + 1) * blend
+        return 1_000 + 80 * sin(time / 86_400 * 2 + Double(series.seed)) + 25 * sin(time / 5_400)
+            + 6 * (jitter - 0.5) + series.drift * time / 86_400
     }
 
     /// Deterministic noise in `0..<1` for a lattice cell (SplitMix64).
