@@ -11,7 +11,16 @@
   const newestBarTimes = new Map();
   // The candle look hollow candles replaced, while they are on.
   let candlesBeforeHollow = null;
+  // While ChartKit sets the price style itself; Vela's own menu leaves hollow candles.
   let applyingPriceStyle = false;
+  // The drawings of each symbol the chart has shown, by `symbolKey`; a snapshot carries them all.
+  const drawingsBySymbol = new Map();
+  // The symbol the chart's drawings belong to. Null from the moment a switch takes them off the chart until it
+  // lands and the next symbol's drawings are put back.
+  let drawingsSymbol = null;
+  // The theme Swift last set. A snapshot records it, so a restore can re-base the colors the saved chart took
+  // from its theme.
+  let theme = null;
   // Operations for tests, registered only when Swift starts a debug build.
   let debugOperations = {};
 
@@ -88,15 +97,37 @@
   }
 
   function forwardEvents() {
+    // Vela's `ready()` also resolves when a restored market replaces the first load, before that market loads,
+    // so `ready` waits for the load of the market the chart asks for as well. It goes before that load's
+    // `load:end`, which tells whether the market had bars.
+    let velaReady = false;
+    let readyPosted = false;
+    let loadedMarket = null;
+    const requestedMarket = () => `${symbolKey(chart.market.symbol)}|${chart.market.timeframe}`;
+    function postReadyOnceLoaded() {
+      if (readyPosted || !velaReady || loadedMarket !== requestedMarket()) return;
+      readyPosted = true;
+      post({ kind: 'ready' });
+      postVisibleRange(chart.getVisibleRange());
+      listsChanged('indicators', 'drawings', 'panes');
+      post({ kind: 'drawingTool', tool: chart.drawings.getTool() });
+    }
     chart.on('load:start', () => post({ kind: 'load:start' }));
-    chart.on('load:end', (event) => post({ kind: 'load:end', bars: event.bars }));
+    chart.on('load:end', (event) => {
+      loadedMarket = `${symbolKey(event.symbol)}|${event.timeframe}`;
+      postReadyOnceLoaded();
+      post({ kind: 'load:end', bars: event.bars });
+    });
     chart.on('market:changed', (event) => {
+      showDrawingsOf(event.symbol);
       post({ kind: 'market:changed', symbol: event.symbol, timeframe: event.timeframe });
       listsChanged('indicators', 'drawings', 'panes');
     });
     chart.on('priceStyle:change', (event) => {
+      // Swift knows the styles it sets, and a restore reports the one it lands on.
+      if (applyingPriceStyle) return;
       // A style picked in Vela's own menu leaves hollow candles.
-      if (!applyingPriceStyle) queueMicrotask(restoreCandles);
+      queueMicrotask(restoreCandles);
       post({ kind: 'priceStyle:change', from: event.from, to: event.to });
     });
     chart.renderer.onCrosshairMove((event) => postCrosshair(event));
@@ -109,12 +140,20 @@
     for (const name of ['drawing:created', 'drawing:edited', 'drawing:removed', 'drawing:replaced', 'drawing:history']) {
       chart.on(name, () => listsChanged('drawings'));
     }
+    for (const name of ['drawing:created', 'drawing:edited', 'drawing:removed', 'drawing:history', 'drawing:groups']) {
+      chart.on(name, keepDrawings);
+    }
+    chart.on('drawing:replaced', (event) => {
+      // A symbol switch takes the drawings off the chart; they stay kept under the symbol they belong to.
+      if (event.cause === 'symbol') drawingsSymbol = null;
+      else keepDrawings();
+    });
+    // Vela debounces it, about 500 ms after the last change.
+    workspace.on('state:changed', () => post({ kind: 'state:changed', document: snapshotDocument() }));
     chart.on('drawing:tool', (event) => post({ kind: 'drawingTool', tool: event.type ?? null }));
     chart.ready().then(() => {
-      post({ kind: 'ready' });
-      postVisibleRange(chart.getVisibleRange());
-      listsChanged('indicators', 'drawings', 'panes');
-      post({ kind: 'drawingTool', tool: chart.drawings.getTool() });
+      velaReady = true;
+      postReadyOnceLoaded();
     });
   }
 
@@ -236,13 +275,86 @@
     candlesBeforeHollow = null;
   }
 
+  // `SOURCE:TICKER` with the source uppercased, as Swift writes symbols, so each symbol has one key however Vela
+  // spells its provider. Vela's `canonicalSymbol` cannot serve: it knows no symbol before the providers register,
+  // and a start restores before that.
+  function symbolKey(symbol) {
+    const colon = symbol.indexOf(':');
+    return colon < 0 ? symbol : symbol.slice(0, colon).toUpperCase() + symbol.slice(colon);
+  }
+
+  // Keeps the current symbol's drawings, unless a switch has taken them off the chart. A symbol without drawings
+  // keeps no entry.
+  function keepDrawings() {
+    if (drawingsSymbol === null || drawingsSymbol !== symbolKey(chart.market.symbol)) return;
+    const drawings = chart.drawings.toJSON();
+    if (drawings.drawings.length === 0 && !(drawings.groups?.length > 0)) drawingsBySymbol.delete(drawingsSymbol);
+    else drawingsBySymbol.set(drawingsSymbol, drawings);
+  }
+
+  // Puts the drawings of `symbol` on the chart once a switch to it lands. Runs inside the `market:changed`
+  // listener, before anything reads the drawings.
+  function showDrawingsOf(symbol) {
+    const key = symbolKey(symbol);
+    if (key === drawingsSymbol) return;
+    drawingsSymbol = key;
+    chart.drawings.fromJSON(drawingsBySymbol.get(key) ?? { version: 1, drawings: [] });
+  }
+
+  // Everything a snapshot holds: Vela's workspace state, every symbol's drawings and, while hollow candles are on,
+  // the candle look they replaced.
+  function snapshotDocument() {
+    keepDrawings();
+    const document = { workspace: workspace.getState(), drawingsBySymbol: Object.fromEntries(drawingsBySymbol) };
+    if (candlesBeforeHollow !== null) document.candlesBeforeHollow = candlesBeforeHollow;
+    document.theme = theme;
+    return document;
+  }
+
+  // Puts a snapshot document in place: Vela's workspace state, then every symbol's drawings, the current symbol's
+  // on the chart. The saved style and candle look replace the chart's, and Swift is told the style. The chart
+  // keeps its theme.
+  function applySnapshot(document) {
+    const from = chart.renderer.get('priceStyle');
+    candlesBeforeHollow = document.candlesBeforeHollow ?? null;
+    // The saved colors are applied under the theme they were saved with, and the swap back to the chart's theme
+    // re-bases those that theme gave, keeping the ones the user picked.
+    const savedTheme = document.theme ?? null;
+    if (savedTheme !== null) workspace.setTheme(savedTheme);
+    applyingPriceStyle = true;
+    try {
+      workspace.applyState(document.workspace);
+    } finally {
+      applyingPriceStyle = false;
+    }
+    if (savedTheme !== null) workspace.setTheme(theme);
+    drawingsBySymbol.clear();
+    for (const [symbol, drawings] of Object.entries(document.drawingsBySymbol ?? {})) drawingsBySymbol.set(symbol, drawings);
+    drawingsSymbol = symbolKey(chart.market.symbol);
+    chart.drawings.fromJSON(drawingsBySymbol.get(drawingsSymbol) ?? { version: 1, drawings: [] });
+    const message = { kind: 'priceStyle:change', from, to: chart.renderer.get('priceStyle') };
+    // Hollow candles carry their candle look, as in the payload that sets them.
+    if (candlesBeforeHollow !== null) {
+      const { bodyVisible, borderVisible } = chart.renderer.getConfig().candles;
+      message.candles = { bodyVisible, borderVisible };
+    }
+    post(message);
+  }
+
   // Each operation takes the payload Swift sent and returns its reply, or nothing.
   const operations = {
     async setMarket({ symbol, timeframe, force }) {
       await chart.setMarket({ symbol, timeframe, force });
     },
     setPriceStyle: applyPriceStyle,
-    setTheme({ theme }) {
+    snapshot() {
+      return { document: snapshotDocument() };
+    },
+    restore({ document }) {
+      applySnapshot(document);
+    },
+    setTheme(operation) {
+      theme = operation.theme;
       workspace.setTheme(theme);
     },
     showRange({ from, to }) {
@@ -368,12 +480,12 @@
   window.chartkit = {
     post,
 
-    // Builds the single-chart workspace from the options Swift sends.
+    // Builds the single-chart workspace from the options Swift sends, restores the snapshot it carries, if any,
+    // and then registers the sources.
     start(payload) {
       const options = JSON.parse(payload);
-      const providers = {};
-      for (const source of options.sources) providers[source.name] = () => makeProvider(source);
-      // The first load begins inside the constructor, before any listener can be attached.
+      // The first load begins inside the constructor, before any listener can be attached. It waits for a
+      // provider that serves the symbol.
       post({ kind: 'load:start' });
       workspace = new Vela.VelaWorkspace('#chart', {
         layout: false,
@@ -392,11 +504,16 @@
           left: ['symbol', 'compare', 'timeframes', 'style', 'indicators', 'actions', 'undo-redo'],
           right: ['actions', 'panels', 'screenshot', 'fullscreen'],
         },
-        providers,
       });
       chart = workspace.chart;
+      theme = options.theme;
+      chart.drawings.setClearOnSymbolChange(true);
+      drawingsSymbol = symbolKey(chart.market.symbol);
       applyPriceStyle(options);
       forwardEvents();
+      if (options.snapshot !== undefined) applySnapshot(options.snapshot);
+      // Registering a provider that serves the symbol fires the first load, so a restored chart loads its own market.
+      for (const source of options.sources) chart.data.registerProvider(source.name, makeProvider(source));
       if (options.debug) {
         window.chartkit.debug = { workspace, subscriptions };
         debugOperations = { debugLastBar };

@@ -11,6 +11,9 @@ extension VelaBridgeTests {
             "length": .int(14), "mult": .double(2.5), "source": .string("HL2"), "fill": .bool(false),
             "color": .color(ChartColor(hex: 0xFF8000, opacity: 0.5)),
         ]
+        let snapshot = ChartSnapshot(
+            engine: "vela", engineVersion: "0.11.1",
+            document: .object(["workspace": .object(["version": .number(1)]), "drawingsBySymbol": .object([:])]))
         let commands: [String: EngineCommand] = [
             "setMarket": .setMarket("B:X", .fourHours, force: true),
             "setSeriesStyle(candles)": .setSeriesStyle(.candles),
@@ -42,6 +45,8 @@ extension VelaBridgeTests {
             "showPreset": .showPreset(.yearToDate),
             "scroll": .scroll(bars: -20),
             "scrollToLatest": .scrollToLatest,
+            "snapshot": .snapshot,
+            "restore": .restore(snapshot),
         ]
         let payloads = try commands.sorted { $0.key < $1.key }.map { "\($0.key): \(try VelaBridge.performJSON($0.value))" }
         assertInlineSnapshot(of: payloads.joined(separator: "\n"), as: .lines) {
@@ -60,6 +65,7 @@ extension VelaBridgeTests {
             removeDrawing: {"id":"dw-1","op":"removeDrawing"}
             removeIndicator: {"id":"native-2","op":"removeIndicator"}
             removePane: {"id":"pane-native-2","op":"removePane"}
+            restore: {"document":{"drawingsBySymbol":{},"workspace":{"version":1}},"op":"restore"}
             scroll: {"bars":-20,"op":"scroll"}
             scrollToLatest: {"op":"scrollToLatest"}
             setDrawingLocked: {"id":"dw-1","locked":true,"op":"setDrawingLocked"}
@@ -74,18 +80,38 @@ extension VelaBridgeTests {
             setTheme: {"op":"setTheme","theme":"light"}
             showPreset: {"op":"showPreset","preset":"YTD"}
             showRange: {"from":1700000000000,"op":"showRange","to":1700003600000}
+            snapshot: {"op":"snapshot"}
             undoDrawing: {"op":"undo"}
             updateIndicator: {"id":"native-2","inputs":{"length":21},"op":"updateIndicator"}
             """
         }
     }
 
-    @Test func `snapshot commands are not run by Vela yet`() {
-        let snapshot = ChartSnapshot(engine: "vela", engineVersion: "0.11.1", document: .null)
-        let taking = #expect(throws: ChartError.self) { try VelaBridge.performJSON(.snapshot) }
-        let restoring = #expect(throws: ChartError.self) { try VelaBridge.performJSON(.restore(snapshot)) }
-        #expect(taking?.code == .unsupported)
-        #expect(restoring?.code == .unsupported)
+    @Test func `a snapshot reply becomes a Vela snapshot of its document`() throws {
+        let reply = try VelaBridge.decodeReply(
+            #"{"document":{"workspace":{"version":1},"drawingsBySymbol":{"MEM:A":{"version":1,"drawings":[]}}}}"#,
+            to: .snapshot)
+        let document = JSONValue.object([
+            "workspace": .object(["version": .number(1)]),
+            "drawingsBySymbol": .object(["MEM:A": .object(["version": .number(1), "drawings": .array([])])]),
+        ])
+        let snapshot = ChartSnapshot(engine: "vela", engineVersion: VelaEngine.version, document: document)
+        #expect(reply == .snapshot(snapshot))
+        #expect(try VelaBridge.decodeReply(nil, to: .restore(snapshot)) == EngineReply.none)
+        #expect(throws: (any Error).self) { try VelaBridge.decodeReply(#"{"workspace":{}}"#, to: .snapshot) }
+    }
+
+    @Test func `a start with a snapshot carries its document`() throws {
+        let document = JSONValue.object(["workspace": .object(["version": .number(1)]), "drawingsBySymbol": .object([:])])
+        let setup = EngineSetup(
+            sources: [], symbol: "X", timeframe: .oneHour, seriesStyle: .candles, theme: .builtIn("dark"),
+            configuration: ChartConfiguration(),
+            snapshot: ChartSnapshot(engine: "vela", engineVersion: "0.11.1", document: document))
+        let payload = try #require(
+            JSONSerialization.jsonObject(with: Data(VelaBridge.startJSON(setup, debug: false).utf8)) as? [String: Any])
+        let snapshot = try #require(payload["snapshot"] as? [String: Any])
+        #expect(snapshot["workspace"] as? [String: Int] == ["version": 1])
+        #expect(snapshot["drawingsBySymbol"] as? [String: Int] == [:])
     }
 
     @Test func `a command holding a number that is not finite is refused`() {

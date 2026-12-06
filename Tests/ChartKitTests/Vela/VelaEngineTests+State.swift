@@ -1,0 +1,281 @@
+import Foundation
+import Testing
+import WebKit
+@testable import ChartKit
+
+extension VelaEngineTests {
+    @Test func `drawings stay with their symbol`() async throws {
+        let bars = [Bar].hourly(count: 300)
+        let controller = try await stateChart(MemorySource(name: "mem", bars: bars), symbol: "MEM:A")
+        let anchors = trendLine(over: bars)
+        _ = try await controller.drawings.add(.trendLine, at: anchors)
+        try await until { controller.drawings.all.count == 1 }
+
+        controller.symbol = "MEM:B"
+        try await until { controller.drawings.all.isEmpty }
+        controller.symbol = "MEM:A"
+        try await until { controller.drawings.all.map(\.anchors) == [anchors] }
+    }
+
+    @Test func `the snapshot's document holds every symbol's drawings`() async throws {
+        let bars = [Bar].hourly(count: 300)
+        let controller = try await stateChart(MemorySource(name: "mem", bars: bars), symbol: "MEM:A")
+        _ = try await controller.drawings.add(.trendLine, at: trendLine(over: bars))
+        try await until { controller.drawings.all.count == 1 }
+        controller.symbol = "MEM:B"
+        try await until { controller.drawings.all.isEmpty }
+        _ = try await controller.drawings.add(.trendLine, at: trendLine(over: bars))
+        _ = try await controller.drawings.add(.horizontalLine, at: [ChartPoint(time: bars[280].time, price: 125)])
+
+        let snapshot = try await controller.snapshot()
+        #expect(snapshot.engine == "vela")
+        #expect(snapshot.engineVersion == VelaEngine.version)
+        #expect(drawingCount(in: snapshot, of: "MEM:A") == 1)
+        #expect(drawingCount(in: snapshot, of: "MEM:B") == 2)
+    }
+
+    @Test func `a snapshot restores the market, indicators and drawings in a fresh chart`() async throws {
+        let bars = [Bar].hourly(count: 300)
+        let snapshot = try await savedChart(bars: bars, symbol: "MEM:B", timeframe: .fourHours)
+
+        let controller = try await stateChart(MemorySource(name: "mem", bars: bars), symbol: "MEM:C")
+        try await controller.restore(snapshot)
+        try await until {
+            controller.symbol == "MEM:B" && controller.timeframe == .fourHours
+                && controller.indicators.all.contains { $0.kind == .rsi } && controller.drawings.all.count == 1
+        }
+        #expect(controller.drawings.all.first?.anchors == trendLine(over: bars))
+    }
+
+    @Test func `a restored chart loads the restored market first`() async throws {
+        let bars = [Bar].hourly(count: 300)
+        let snapshot = try await savedChart(bars: bars, symbol: "MEM:B", timeframe: .oneHour)
+
+        let source = MemorySource(name: "mem", bars: bars)
+        let controller = try await stateChart(
+            source, symbol: "MEM:A", configuration: ChartConfiguration(stateStore: InMemoryStateStore(stored: snapshot)))
+        #expect(controller.restoredFromStore)
+        #expect(source.requests.first?.symbol == "MEM:B")
+        try await until { controller.symbol == "MEM:B" && controller.drawings.all.count == 1 }
+    }
+
+    @Test func `a restored start is ready only once the restored market has loaded`() async throws {
+        let bars = [Bar].hourly(count: 300)
+        let snapshot = try await savedChart(bars: bars, symbol: "MEM:B", timeframe: .oneHour)
+        let source = MemorySource(name: "mem", bars: bars)
+        source.gatesRequests = true
+        let engine = VelaEngine()
+        engine.platformView.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let readiness = Readiness()
+        let events = engine.events
+        let watcher = Task {
+            for await event in events { if case .ready = event { readiness.isReady = true } }
+        }
+        defer { watcher.cancel() }
+
+        try await engine.start(
+            EngineSetup(
+                sources: [source], symbol: "MEM:A", timeframe: .oneHour, seriesStyle: .candles,
+                theme: .builtIn("light"), configuration: .init(), snapshot: snapshot))
+        try await until { source.requests.count == 1 }
+        #expect(source.requests.first?.symbol == "MEM:B")
+        #expect(!readiness.isReady)
+
+        source.gatesRequests = false
+        source.releaseRequest()
+        try await until { readiness.isReady }
+    }
+
+    @Test func `a restored chart shows the saved series style`() async throws {
+        let bars = [Bar].hourly(count: 300)
+        let hollow = try await stateChart(MemorySource(name: "mem", bars: bars), style: .hollowCandles)
+        let snapshot = try await hollow.snapshot()
+
+        let controller = try await stateChart(MemorySource(name: "mem", bars: bars), style: .area)
+        try await controller.restore(snapshot)
+        try await until { controller.seriesStyle == .hollowCandles }
+        let webView = try #require(controller.engine.platformView as? WKWebView)
+        let look = try #require(
+            try await webView.callAsyncJavaScript(
+                """
+                const renderer = chartkit.debug.workspace.chart.renderer;
+                const { bodyVisible, borderVisible } = renderer.getConfig().candles;
+                return [renderer.get('priceStyle'), bodyVisible, borderVisible].join(' ');
+                """, contentWorld: .page) as? String)
+        #expect(look == "candles false true")
+
+        // The look hollow candles replaced was saved with them, so plain candles fill again.
+        controller.seriesStyle = .candles
+        try await until { controller.pendingCommands == 0 }
+        let filled = try await webView.callAsyncJavaScript(
+            "return chartkit.debug.workspace.chart.renderer.getConfig().candles.bodyVisible", contentWorld: .page)
+        #expect(filled as? Bool == true)
+    }
+
+    @Test func `a restored chart keeps the colors of its own theme`() async throws {
+        let bars = [Bar].hourly(count: 300)
+        let dark = try await stateChart(MemorySource(name: "mem", bars: bars), theme: .dark)
+        let snapshot = try await dark.snapshot()
+        let controller = try await stateChart(MemorySource(name: "mem", bars: bars), theme: .light)
+        let webView = try #require(controller.engine.platformView as? WKWebView)
+        let background = "return chartkit.debug.workspace.chart.renderer.getConfig().layout.background"
+        let light = try await webView.callAsyncJavaScript(background, contentWorld: .page) as? String
+
+        try await controller.restore(snapshot)
+        let restored = try await webView.callAsyncJavaScript(background, contentWorld: .page) as? String
+        #expect(restored == light)
+    }
+
+    @Test func `a drawing made in the chart reaches the state store`() async throws {
+        let bars = [Bar].hourly(count: 300)
+        let store = InMemoryStateStore()
+        let controller = try await stateChart(
+            MemorySource(name: "mem", bars: bars), symbol: "MEM:A", configuration: ChartConfiguration(stateStore: store))
+        controller.saveDelay = .zero
+        _ = try await controller.drawings.add(.trendLine, at: trendLine(over: bars))
+        try await until {
+            guard let saved = await store.stored else { return false }
+            return drawingCount(in: saved, of: "MEM:A") == 1
+        }
+    }
+
+    @Test func `a killed web content process comes back on the last state`() async throws {
+        let bars = [Bar].hourly(count: 300)
+        let controller = try await stateChart(MemorySource(name: "mem", bars: bars), symbol: "MEM:A")
+        let engine = try #require(controller.engine as? VelaEngine)
+        let webView = try #require(engine.platformView as? WKWebView)
+        _ = try await controller.drawings.add(.trendLine, at: trendLine(over: bars))
+        try await until { engine.lastState.map { drawingCount(in: $0, of: "MEM:A") } == 1 }
+        _ = try await webView.callAsyncJavaScript("window.marker = 'killed'", contentWorld: .page)
+
+        terminateWebContent(of: webView)
+        try await until { controller.phase == .loading }
+        try await until { controller.phase == .ready }
+        #expect(try await webView.callAsyncJavaScript("return window.marker ?? null", contentWorld: .page) is NSNull)
+        let drawings = try await webView.callAsyncJavaScript(
+            "return chartkit.debug.workspace.chart.drawings.all().length", contentWorld: .page)
+        #expect(drawings as? Int == 1)
+        #expect(controller.symbol == "MEM:A")
+    }
+
+    @Test func `a killed web content process cancels the history requests in flight`() async throws {
+        let source = MemorySource(name: "mem", bars: .hourly(count: 100))
+        source.holdsRequests = true
+        let controller = chart(ChartController(dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour))
+        await controller.start()
+        try await until { source.requests.count == 1 }
+
+        terminateWebContent(of: try #require(controller.engine.platformView as? WKWebView))
+        try await until(timeout: .seconds(5)) { source.cancelledRequests == 1 }
+    }
+
+    @Test func `a restart that fails leaves the chart failed until it reloads`() async throws {
+        let controller = try await stateChart(MemorySource(name: "mem", bars: .hourly(count: 300)))
+        let webView = try #require(controller.engine.platformView as? WKWebView)
+
+        terminateWebContent(of: webView)
+        try await until { webView.isLoading }
+        terminateWebContent(of: webView)
+        try await until { controller.phase.webContentFailure != nil }
+
+        await controller.reload()
+        try await until { controller.phase == .ready }
+    }
+
+    @Test func `reloading drops the failure of a request its source answers late`() async throws {
+        let source = MemorySource(name: "mem", bars: .hourly(count: 300))
+        source.gatesRequests = true
+        let controller = chart(ChartController(dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour))
+        var failures = controller.dataSourceErrors().makeAsyncIterator()
+        await controller.start()
+        try await until { source.requests.count == 1 }
+
+        await controller.reload()
+        try await until { source.requests.count == 2 }
+        // The source ignores the cancellation and fails the request it got before the reload.
+        source.releaseRequest(throwing: URLError(.badServerResponse))
+        source.gatesRequests = false
+        source.releaseRequest()
+        try await until { controller.phase == .ready && source.liveContinuation != nil }
+
+        source.liveContinuation?.finish(throwing: URLError(.networkConnectionLost))
+        let failure = try #require(await failures.next())
+        #expect((failure.error as? URLError)?.code == .networkConnectionLost)
+    }
+
+    @Test func `a data request whose task begins after a stop never reaches its source`() async throws {
+        let source = MemorySource(name: "mem", bars: .hourly(count: 100))
+        let controller = try await stateChart(source)
+        let engine = try #require(controller.engine as? VelaEngine)
+        let asked = source.requests.count
+        let replies = Replies()
+
+        engine.debugReceive(#"{"kind":"bars","source":"mem","ticker":"DEMO","timeframe":"60","limit":10}"#) {
+            replies.values.append($0)
+        }
+        engine.stop()
+        try await until { !replies.values.isEmpty }
+        #expect(replies.values == [nil])
+        #expect(source.requests.count == asked)
+    }
+
+    /// A started chart over `source`, painted and ready.
+    private func stateChart(
+        _ source: MemorySource, symbol: Symbol = "MEM:DEMO", style: SeriesStyle = .candles, theme: ChartTheme = .light,
+        configuration: ChartConfiguration = .init()
+    ) async throws -> ChartController {
+        let controller = chart(
+            ChartController(
+                dataSource: source, symbol: symbol, timeframe: .oneHour, seriesStyle: style, theme: theme,
+                configuration: configuration))
+        await controller.start()
+        try await until { controller.phase == .ready }
+        return controller
+    }
+
+    /// The snapshot of a chart showing `symbol` and `timeframe`, with an RSI and one trend line.
+    private func savedChart(bars: [Bar], symbol: Symbol, timeframe: Timeframe) async throws -> ChartSnapshot {
+        let controller = try await stateChart(MemorySource(name: "mem", bars: bars), symbol: symbol)
+        controller.timeframe = timeframe
+        _ = try await controller.indicators.add(.rsi())
+        _ = try await controller.drawings.add(.trendLine, at: trendLine(over: bars))
+        try await until { controller.drawings.all.count == 1 }
+        return try await controller.snapshot()
+    }
+
+    private func trendLine(over bars: [Bar]) -> [ChartPoint] {
+        [ChartPoint(time: bars[250].time, price: 120), ChartPoint(time: bars[290].time, price: 130)]
+    }
+
+    /// How many drawings `snapshot` keeps for `symbol`.
+    private func drawingCount(in snapshot: ChartSnapshot, of symbol: Symbol) -> Int? {
+        guard case .object(let document) = snapshot.document,
+              case .object(let bySymbol) = document["drawingsBySymbol"],
+              case .object(let drawings) = bySymbol[symbol.description],
+              case .array(let list) = drawings["drawings"]
+        else { return nil }
+        return list.count
+    }
+
+    /// Tells the web view's host that its web content process ended, as WebKit does when the system kills it.
+    private func terminateWebContent(of webView: WKWebView) {
+        webView.navigationDelegate?.webViewWebContentProcessDidTerminate?(webView)
+    }
+}
+
+/// Whether an engine has reported `ready`.
+@MainActor private final class Readiness {
+    var isReady = false
+}
+
+/// Collects the replies to page messages a test delivers.
+@MainActor private final class Replies {
+    var values: [String?] = []
+}
+
+private extension ChartPhase {
+    /// The failure when the chart failed because its web content did.
+    var webContentFailure: ChartError? {
+        if case .failed(let error) = self, error.code == .webContentFailed { error } else { nil }
+    }
+}

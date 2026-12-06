@@ -60,6 +60,17 @@ struct VelaBridgeTests {
         (#"{"kind":"ready"}"#, .ready),
         (#"{"kind":"market:changed","symbol":"mem:DEMO","timeframe":"240"}"#, .marketChanged("MEM:DEMO", .fourHours)),
         (#"{"kind":"priceStyle:change","from":"candles","to":"heikinashi"}"#, .seriesStyleChanged(.heikinAshi)),
+        (
+            #"{"kind":"priceStyle:change","from":"area","to":"candles","candles":{"bodyVisible":false,"borderVisible":true}}"#,
+            .seriesStyleChanged(.hollowCandles)
+        ),
+        (
+            #"{"kind":"state:changed","document":{"workspace":{"version":1},"drawingsBySymbol":{}}}"#,
+            .stateChanged(
+                ChartSnapshot(
+                    engine: "vela", engineVersion: VelaEngine.version,
+                    document: .object(["workspace": .object(["version": .number(1)]), "drawingsBySymbol": .object([:])])))
+        ),
         (#"{"kind":"jsError","message":"boom"}"#, .scriptError("boom")),
         (
             #"{"kind":"viewport:changed","from":0,"to":7200000}"#,
@@ -98,6 +109,7 @@ struct VelaBridgeTests {
         #"{"kind":"market:changed","symbol":"X","timeframe":"0"}"#,
         #"{"kind":"priceStyle:change","from":"candles","to":"renko"}"#,
         #"{"kind":"viewport:changed","from":7200000,"to":0}"#,
+        #"{"kind":"state:changed"}"#,
     ])
     func `a malformed message is rejected`(json: String) {
         #expect(throws: (any Error).self) { try VelaBridge.decodeInbound(json) }

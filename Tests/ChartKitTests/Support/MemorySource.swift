@@ -13,6 +13,9 @@ final class MemorySource: MarketDataSource, Sendable {
         var requests: [BarRequest] = []
         var error: (any Error)?
         var holdsRequests = false
+        var cancelledRequests = 0
+        var gatesRequests = false
+        var gated: [CheckedContinuation<Void, any Error>] = []
         var liveStreams: [LiveStream] = []
         var liveTerminations = 0
     }
@@ -43,6 +46,22 @@ final class MemorySource: MarketDataSource, Sendable {
         set { state.withLock { $0.holdsRequests = newValue } }
     }
 
+    /// How many held requests ended because their task was cancelled.
+    var cancelledRequests: Int { state.withLock { $0.cancelledRequests } }
+
+    /// While true, a bars request is recorded and then waits, even when its task is cancelled, until
+    /// `releaseRequest(throwing:)` lets it go.
+    var gatesRequests: Bool {
+        get { state.withLock { $0.gatesRequests } }
+        set { state.withLock { $0.gatesRequests = newValue } }
+    }
+
+    /// Lets the oldest waiting gated request go: it throws `error`, or answers as usual without one.
+    func releaseRequest(throwing error: (any Error)? = nil) {
+        guard let gate = state.withLock({ $0.gated.isEmpty ? nil : $0.gated.removeFirst() }) else { return }
+        if let error { gate.resume(throwing: error) } else { gate.resume() }
+    }
+
     /// The continuation of the latest live stream: yield bars into it or finish it with an error.
     var liveContinuation: AsyncThrowingStream<Bar, any Error>.Continuation? {
         state.withLock { $0.liveStreams.last?.continuation }
@@ -63,11 +82,26 @@ final class MemorySource: MarketDataSource, Sendable {
     var liveTerminations: Int { state.withLock { $0.liveTerminations } }
 
     func bars(for request: BarRequest) async throws -> [Bar] {
-        let holds = state.withLock { state in
-            state.requests.append(request)
-            return state.holdsRequests
+        let (holds, gates) = state.withLock { state in
+            if !state.gatesRequests { state.requests.append(request) }
+            return (state.holdsRequests, state.gatesRequests)
         }
-        if holds { try await Task.sleep(for: .seconds(86_400)) }
+        if gates {
+            // Recorded together with its gate, so a test that sees the request can release it.
+            try await withCheckedThrowingContinuation { gate in
+                state.withLock { state in
+                    state.requests.append(request)
+                    state.gated.append(gate)
+                }
+            }
+        } else if holds {
+            do {
+                try await Task.sleep(for: .seconds(86_400))
+            } catch {
+                state.withLock { $0.cancelledRequests += 1 }
+                throw error
+            }
+        }
         return try state.withLock { state in
             if let error = state.error { throw error }
             let range = request.range

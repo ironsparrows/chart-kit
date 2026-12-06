@@ -42,6 +42,8 @@ final class WebViewHost: NSObject {
     private var onOpenURL: (@MainActor (URL) -> Void)?
     private var onTerminate: (@MainActor () -> Void)?
     private var loadContinuation: CheckedContinuation<Void, any Error>?
+    /// The navigation `load` waits for. The end of an earlier one, such as one a new load cancelled, is ignored.
+    private var loadingNavigation: WKNavigation?
 
     /// Creates the web view. `onMessage` gets every page message in the order the page posted it, `onOpenURL`
     /// receives the attribution link and `onTerminate` runs when the web content process dies.
@@ -69,12 +71,14 @@ final class WebViewHost: NSObject {
         #endif
     }
 
-    /// Loads `chart.html` and returns once it has finished loading.
+    /// Loads `chart.html` and returns once it has finished loading. A load still waiting fails with a
+    /// `ChartError.Code.webContentFailed`.
     func load() async throws(ChartError) {
+        finishLoad(throwing: CancellationError())
         do {
             try await withCheckedThrowingContinuation { continuation in
                 loadContinuation = continuation
-                webView.load(URLRequest(url: Self.pageURL))
+                loadingNavigation = webView.load(URLRequest(url: Self.pageURL))
             }
         } catch {
             throw ChartError(code: .webContentFailed, message: error.localizedDescription)
@@ -119,6 +123,7 @@ final class WebViewHost: NSObject {
     private func finishLoad(throwing error: (any Error)? = nil) {
         guard let continuation = loadContinuation else { return }
         loadContinuation = nil
+        loadingNavigation = nil
         if let error { continuation.resume(throwing: error) } else { continuation.resume() }
     }
 
@@ -142,15 +147,20 @@ extension WebViewHost: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        finishLoad()
+        if isLoading(navigation) { finishLoad() }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        finishLoad(throwing: error)
+        if isLoading(navigation) { finishLoad(throwing: error) }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        finishLoad(throwing: error)
+        if isLoading(navigation) { finishLoad(throwing: error) }
+    }
+
+    /// Whether `navigation` is the one `load` waits for. WebKit may track a load without a navigation object.
+    private func isLoading(_ navigation: WKNavigation?) -> Bool {
+        loadingNavigation == nil || navigation === loadingNavigation
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

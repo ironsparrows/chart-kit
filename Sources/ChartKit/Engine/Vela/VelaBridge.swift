@@ -40,6 +40,8 @@ enum VelaBridge {
         case drawingToolChanged(DrawingTool?)
         /// A script on the page threw.
         case scriptError(String)
+        /// The chart's state changed; the snapshot holds it.
+        case stateChanged(ChartSnapshot)
     }
 
     // MARK: - From the page
@@ -82,9 +84,11 @@ enum VelaBridge {
             let message = try decode(MarketChangedMessage.self)
             return .marketChanged(Symbol(parsing: message.symbol), try parse(message.timeframe))
         case "priceStyle:change":
-            let style = try decode(PriceStyleMessage.self).to
-            guard let priceStyle = VelaPriceStyle(rawValue: style) else { throw corrupted("Unknown price style \(style).") }
-            return .seriesStyleChanged(priceStyle.seriesStyle)
+            let message = try decode(PriceStyleMessage.self)
+            guard let priceStyle = VelaPriceStyle(rawValue: message.to) else {
+                throw corrupted("Unknown price style \(message.to).")
+            }
+            return .seriesStyleChanged(VelaSeriesStyle(priceStyle: priceStyle, candles: message.candles).seriesStyle)
         case "viewport:changed":
             let message = try decode(ViewportMessage.self)
             guard let from = message.from, let to = message.to else { return .visibleRangeChanged(nil) }
@@ -118,6 +122,8 @@ enum VelaBridge {
             return .drawingToolChanged(try decode(DrawingToolMessage.self).tool.map(DrawingTool.init(rawValue:)))
         case "jsError":
             return .scriptError(try decode(ScriptErrorMessage.self).message)
+        case "state:changed":
+            return .stateChanged(ChartSnapshot(velaDocument: try decode(StateMessage.self).document))
         default:
             throw corrupted("Unknown message kind \(kind).")
         }
@@ -142,17 +148,15 @@ enum VelaBridge {
                 timeframes: configuration.timeframes.map(\.velaValue), timezone: configuration.timeZone.identifier,
                 locale: configuration.locale.identifier(.bcp47),
                 sources: setup.sources.map { StartPayload.Source(name: $0.name, displayName: $0.displayName) },
-                debug: debug))
+                snapshot: setup.snapshot?.document, debug: debug))
     }
 
     /// The `chartkit.perform` payload that runs `command`.
     ///
-    /// Throws `ChartError.Code.unsupported` for a command Vela does not run, or one holding a number that is
-    /// not finite.
+    /// Throws `ChartError.Code.unsupported` for a command holding a number that is not finite.
     static func performJSON(_ command: EngineCommand) throws(ChartError) -> String {
-        let operation = try Operation(command)
         do {
-            return try checkedEncode(operation)
+            return try checkedEncode(Operation(command))
         } catch {
             throw ChartError(code: .unsupported, message: "\(command) holds a number that is not finite.")
         }
@@ -160,17 +164,17 @@ enum VelaBridge {
 
     /// The engine's reply to `command`, read from what `chartkit.perform` returned.
     ///
-    /// Throws `DecodingError` when an add has no id or the catalog is malformed, and
-    /// `ChartError.Code.unsupported` for a command Vela does not run.
+    /// Throws `DecodingError` when an add has no id or the catalog or snapshot is malformed.
     static func decodeReply(_ json: String?, to command: EngineCommand) throws -> EngineReply {
         func decode<Reply: Decodable>(_: Reply.Type) throws -> Reply {
             guard let json else { throw corrupted("The chart sent no reply to \(command).") }
             return try JSONDecoder().decode(Reply.self, from: Data(json.utf8))
         }
-        switch try Operation(command).op.reply {
+        switch Operation(command).op.reply {
         case .none: return .none
         case .id: return .id(try decode(AddReply.self).id)
         case .catalog: return .catalog(try decode(CatalogReply.self).indicators.map(\.descriptor))
+        case .snapshot: return .snapshot(ChartSnapshot(velaDocument: try decode(SnapshotReply.self).document))
         #if DEBUG
         case .bar: preconditionFailure("No command runs \(Operation.Op.debugLastBar.rawValue).")
         #endif
@@ -343,7 +347,7 @@ private enum VelaPriceStyle: String, Encodable {
 /// A series style as Vela draws it: a price style, plus the candle look of hollow candles.
 private struct VelaSeriesStyle {
     /// Vela's candle body settings, applied with `renderer.applyConfig({candles})`.
-    struct Candles: Encodable {
+    struct Candles: Codable {
         let bodyVisible: Bool
         let borderVisible: Bool
     }
@@ -351,6 +355,19 @@ private struct VelaSeriesStyle {
     let priceStyle: VelaPriceStyle
     /// Set only for hollow candles. The page puts back the look they replaced when the style changes.
     let candles: Candles?
+
+    init(priceStyle: VelaPriceStyle, candles: Candles?) {
+        self.priceStyle = priceStyle
+        self.candles = candles
+    }
+
+    /// The series style this draws: candles that carry a candle look are hollow candles.
+    var seriesStyle: SeriesStyle {
+        switch (priceStyle, candles) {
+        case (.candles, .some): .hollowCandles
+        default: priceStyle.seriesStyle
+        }
+    }
 
     init(_ style: SeriesStyle) {
         let (priceStyle, candles): (VelaPriceStyle, Candles?) =
@@ -366,8 +383,14 @@ private struct VelaSeriesStyle {
             case .baseline: (.baseline, nil)
             case .columns: (.columns, nil)
             }
-        self.priceStyle = priceStyle
-        self.candles = candles
+        self.init(priceStyle: priceStyle, candles: candles)
+    }
+}
+
+private extension ChartSnapshot {
+    /// A snapshot of the document the page saves its state in.
+    init(velaDocument document: JSONValue) {
+        self.init(engine: VelaEngine.name, engineVersion: VelaEngine.version, document: document)
     }
 }
 
@@ -512,6 +535,8 @@ private struct MarketChangedMessage: Decodable {
 
 private struct PriceStyleMessage: Decodable {
     let to: String
+    /// Present when the style is hollow candles, as in the payload that sets them.
+    let candles: VelaSeriesStyle.Candles?
 }
 
 private struct ViewportMessage: Decodable {
@@ -656,6 +681,10 @@ private struct ScriptErrorMessage: Decodable {
     let message: String
 }
 
+private struct StateMessage: Decodable {
+    let document: JSONValue
+}
+
 private struct StartPayload: Encodable {
     struct Source: Encodable {
         let name: String
@@ -672,6 +701,8 @@ private struct StartPayload: Encodable {
     let timezone: String
     let locale: String
     let sources: [Source]
+    /// The document of the snapshot to restore before the first load.
+    let snapshot: JSONValue?
     let debug: Bool
 }
 
@@ -715,7 +746,7 @@ private enum VelaTheme: Encodable {
 private struct Operation: Encodable {
     enum Field: String, CodingKey {
         case op, symbol, timeframe, force, priceStyle, candles, theme, from, to, preset, bars, type, inputs, id
-        case visible, target, tool, paneId, anchors, locked, direction, collapsed, weight
+        case visible, target, tool, paneId, anchors, locked, direction, collapsed, weight, document
     }
 
     /// The page operations, by the name `chartkit.perform` runs them under.
@@ -723,14 +754,14 @@ private struct Operation: Encodable {
         case setMarket, setPriceStyle, setTheme, indicatorCatalog, addIndicator, updateIndicator, setIndicatorVisible
         case moveIndicator, removeIndicator, beginDrawing, cancelDrawing, addDrawing, moveDrawing, setDrawingLocked
         case setDrawingVisible, removeDrawing, removeAllDrawings, undo, redo, movePane, removePane, setPaneCollapsed
-        case setPaneHeightWeight, showRange, showPreset, scroll, scrollToLatest
+        case setPaneHeightWeight, showRange, showPreset, scroll, scrollToLatest, snapshot, restore
         #if DEBUG
         case debugLastBar
         #endif
 
         /// What the page answers with.
         enum ReplyKind {
-            case none, id, catalog
+            case none, id, catalog, snapshot
             #if DEBUG
             case bar
             #endif
@@ -740,10 +771,11 @@ private struct Operation: Encodable {
             switch self {
             case .addIndicator, .addDrawing: .id
             case .indicatorCatalog: .catalog
+            case .snapshot: .snapshot
             case .setMarket, .setPriceStyle, .setTheme, .updateIndicator, .setIndicatorVisible, .moveIndicator,
                 .removeIndicator, .beginDrawing, .cancelDrawing, .moveDrawing, .setDrawingLocked, .setDrawingVisible,
                 .removeDrawing, .removeAllDrawings, .undo, .redo, .movePane, .removePane, .setPaneCollapsed,
-                .setPaneHeightWeight, .showRange, .showPreset, .scroll, .scrollToLatest:
+                .setPaneHeightWeight, .showRange, .showPreset, .scroll, .scrollToLatest, .restore:
                 .none
             #if DEBUG
             case .debugLastBar: .bar
@@ -761,11 +793,11 @@ private struct Operation: Encodable {
         self.fields = fields
     }
 
-    /// Throws `ChartError.Code.unsupported` for a command Vela does not run.
+    /// The op that runs `command`, with its fields.
     ///
     /// An op without fields is written `Op.name`: a bare `.name` would pick the `EngineCommand` case of the same
     /// name and call this initializer again.
-    init(_ command: EngineCommand) throws(ChartError) {
+    init(_ command: EngineCommand) {
         switch command {
         case .setMarket(let symbol, let timeframe, let force):
             self.init(.setMarket, [.symbol: symbol.description, .timeframe: timeframe.velaValue, .force: force])
@@ -827,8 +859,10 @@ private struct Operation: Encodable {
             self.init(.scroll, [.bars: bars])
         case .scrollToLatest:
             self.init(Op.scrollToLatest)
-        case .snapshot, .restore:
-            throw ChartError(code: .unsupported, message: "The Vela engine does not take or restore snapshots.")
+        case .snapshot:
+            self.init(Op.snapshot)
+        case .restore(let snapshot):
+            self.init(.restore, [.document: snapshot.document])
         }
     }
 
@@ -875,6 +909,11 @@ private struct ErrorReply: Encodable {
 
 private struct AddReply: Decodable {
     let id: String
+}
+
+/// A snapshot op's reply: the document the page saves its state in.
+private struct SnapshotReply: Decodable {
+    let document: JSONValue
 }
 
 private struct CatalogReply: Decodable {
