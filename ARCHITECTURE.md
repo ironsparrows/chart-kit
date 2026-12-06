@@ -1,0 +1,207 @@
+# ChartKit architecture
+
+How ChartKit is put together, how its Swift code talks to Vela in the web view, and what to check when Vela is upgraded.
+
+## Vocabulary
+
+- **Chart**: what the user sees, Vela's chart and its UI in a web view.
+- **Controller**: `ChartController`, the observable model an app holds. It is the only place that turns engine events into state.
+- **Engine**: the code behind the `ChartEngine` seam that draws the chart. Today that is `VelaEngine`.
+- **Data source**: a `MarketDataSource` the app supplies.
+- **Bar**: one open, high, low, close and volume period, `Bar`.
+- **Chrome**: the chart's built-in UI: the top bar, toolbars, bottom bar, menus and panels.
+- **Snapshot**: saved chart state, `ChartSnapshot`.
+
+## Layout
+
+ChartKit is one product with one target, `ChartKit`, and no runtime dependencies. Apps bring their own data sources.
+
+```text
+Sources/ChartKit/
+├── *.swift                       the public API: controller, view, configuration, data contract, domain types
+├── Documentation.docc/           the DocC catalog
+├── Internal/                     helpers: Backoff, EventBroadcast, FrameClock, JSONValue
+└── Engine/
+    ├── ChartEngine.swift         the seam
+    └── Vela/
+        ├── VelaEngine.swift          lifecycle, data requests, event folding
+        ├── VelaBridge.swift          typed messages in both directions; wire types are private
+        ├── WebViewHost.swift         the WKWebView, its navigation policy and its message channel
+        ├── BundleSchemeHandler.swift the chartkit: scheme
+        ├── IconCache.swift           symbol icons, fetched in Swift
+        ├── LiveBars.swift            live subscriptions, batched per frame
+        ├── PlatformPasteboard.swift  the pasteboard that copied drawings go through
+        └── Web/                      chart.html, chartkit-bridge.js, vela-bundle.min.js, VERSION
+
+Tests/ChartKitTests/              controller, domain and documentation-sample tests
+Tests/ChartKitTests/Vela/         engine tests against a real web view and the real bundle
+Scripts/build-vela-bundle.sh      rebuilds the Vela bundle, the notices and LICENSES/
+Scripts/vela-bundle/              the bundle's npm inputs, its esbuild metafile and the licence guard
+Demo/                             an iOS and macOS app over a Hyperliquid source and an offline one
+```
+
+Access is as narrow as it can be: `public` only for app API, internal for everything the target shares, and `private` for wire types. The tests depend on `swift-snapshot-testing`; the library depends on nothing.
+
+## The engine seam
+
+`ChartEngine` is an internal, main-actor protocol. Everything Vela-specific sits behind it, so a second engine would be new code under `Engine/` with no change to the public API.
+
+- `start(_ setup: EngineSetup)` shows the first frame. `EngineSetup` carries the sources, the market, the style, the resolved theme, the configuration and the snapshot to restore, if any.
+- `perform(_ command: EngineCommand) -> EngineReply` runs one command: one `EngineCommand` case per operation, and an `EngineReply` of nothing, an id, the indicator catalog, a snapshot or an image.
+- `events` is one `AsyncStream<EngineEvent>` for the engine's whole life, with one case per report: phase changes, market and style changes, the indicator, drawing and pane lists, the visible range, crosshair moves, taps, share requests, state changes and data source failures.
+- `stop()` tears the chart down; `name` is written into every snapshot, and `platformView` is the view `ChartView` hosts.
+
+The controller sends commands through one queue, so they run in the order they were sent. Setting a property sends one command, except while the controller applies an engine event, so a change made in the chart is never echoed back. The controller folds events into its state, saves a snapshot one second after the last `stateChanged` event, and adds `initialIndicators` once the first `ready` arrives on a chart that restored nothing. Controller tests run against `RecordingEngine`, which records commands and replays events, so they need no WebKit.
+
+## The web view
+
+- The page is `chartkit://bundle/chart.html`. `BundleSchemeHandler` serves only `chart.html`, `chartkit-bridge.js` and `vela-bundle.min.js` from `bundle`, and symbol icons from `icons`. Any other address is a 404.
+- The page's Content-Security-Policy is `default-src 'none'; script-src chartkit:; style-src 'unsafe-inline'; img-src data: chartkit:; font-src data:; connect-src 'none'`. Vela's UI needs the inline styles.
+- Only `chartkit:` navigations load. A link the user follows to `https://velacharts.dev` or one of its subdomains, which is Vela's attribution mark, goes to `ChartConfiguration.openURL`. Every other navigation is cancelled, and no window ever opens.
+- Swift never builds JavaScript by joining strings. Values travel as `callAsyncJavaScript` arguments.
+- The web view is inspectable only in DEBUG builds.
+- Vela's own persistence is off (`persist: false`). State is saved only through `ChartStateStore`. Vela's own exchange providers are never registered.
+
+## The bridge
+
+`VelaBridge.swift` is the Swift half and `Web/chartkit-bridge.js` the page half. `WebViewHost` carries the messages.
+
+### Transport
+
+- **Swift to the page.** Swift runs one of three constant sources: `return chartkit.start(payload)`, `return chartkit.perform(payload)` or `return chartkit.push(payload)`. `payload` is always one JSON string passed as an argument. The function's return value, a string or null, is the call's result. When the page throws, Swift gets `ChartError(code: .engine)` with the page's message.
+- **The page to Swift.** `chartkit.post(message)` sends `JSON.stringify({...message, session})` to the single `chartkit` message handler. Swift replies with a JSON string, or `nil`, which the page sees as `null`.
+- **Sessions.** Every start, and every automatic restart, gets a new id, sent as `session` in the `start` payload. The page stamps it on every message it posts. The engine handles a message only when its `session` is the current start's. It drops any other message, one without a `session` included: an event is ignored, and a data request gets a `nil` reply without asking a source. A page that `reload()` or a restart replaced can outlive it, and its late messages would otherwise reach the new chart.
+- **Ordering.** WebKit's completion-handler form of the message handler delivers messages in the order the page posted them. Events, `subscribe` and `unsubscribe` are handled on arrival, so they keep that order. Data requests (`bars`, `symbols`, `symbolInfo`) each run in a task and resolve as their sources answer, possibly out of order. A request whose task begins after its session ended replies `nil` without asking its source.
+- **Values.** Times are epoch milliseconds. Timeframes are Vela's strings, such as `"30S"`, `"1"`, `"60"`, `"240"`, `"1D"`, `"W"`, `"2W"`, `"1M"` and `"3M"`. Symbols are `SOURCE:TICKER`, and a bare symbol is scoped to the first source before it is sent.
+
+### Starting
+
+`chartkit.start` gets the symbol, timeframe, price style, theme, layout mode, timeframes, time zone, locale, the sources' names and display names, the session, a debug flag and the snapshot document, if there is one. In order, the page:
+
+1. records the session and posts `load:start`;
+2. builds `new Vela.VelaWorkspace('#chart', …)` with `layout: false`, `persist: false`, `live: true` and a top bar without the alerts bell and the layout picker. It registers no providers yet, so the first load waits;
+3. replaces the workspace's `downloadScreenshot` and the drawing controller's `copy` and `paste` (see Screenshots and Clipboard);
+4. turns on `chart.drawings.setClearOnSymbolChange(true)`, applies the price style and attaches its event listeners;
+5. restores the snapshot, if any. A document that fails to restore is reported as a `jsError` and the start goes on without it, so a bad saved state cannot fail every launch;
+6. registers one provider per source with `chart.data.registerProvider(name, provider)`, which starts the waiting load. A restored chart therefore asks for its restored market first.
+
+### Operations
+
+`chartkit.perform` takes `{op, …}` and resolves once Vela has applied the operation. Op names live in one private Swift enum, `Operation.Op` in `VelaBridge.swift`, whose `reply` property says how its reply decodes.
+
+| `EngineCommand` | `op` | Vela call | Reply |
+|---|---|---|---|
+| `setMarket` | `setMarket` | `chart.setMarket({symbol, timeframe, force})`, awaited only when `chart.data.resolve(symbol)` names a provider | none |
+| `setSeriesStyle` | `setPriceStyle` | `renderer.set('priceStyle', …)`; hollow candles also set `renderer.applyConfig({candles})` | none |
+| `setTheme` | `setTheme` | `workspace.setTheme(theme)` | none |
+| `showRange`, `showPreset` | same | `chart.setVisibleRange`, `chart.setVisibleRangePreset` | none |
+| `scroll(bars:)` | `scroll` | `chart.panBy(bars / visibleBars)` | none |
+| `scrollToLatest` | `scrollToLatest` | `chart.setVisibleRange` ending at the newest bar handed to Vela | none |
+| `indicatorCatalog` | `indicatorCatalog` | `chart.availableNativeIndicators()`, inputs from `Vela.getNativeIndicator(type, chart.i18n).inputsSchema()` | `{indicators}` |
+| `addIndicator` | `addIndicator` | `chart.addNativeIndicator(type, {inputs})` | `{id}` |
+| `updateIndicator`, `setIndicatorVisible`, `removeIndicator` | same | the indicator handle's `setInputs`, `setVisible`, `remove` | none |
+| `moveIndicator` | `moveIndicator` | `chart.panes.moveIndicator(id, {pane} or {newPane: true})` | none |
+| `beginDrawing`, `cancelDrawing` | same | `chart.drawings.setTool(tool)`, `setTool(null)` | none |
+| `addDrawing` | `addDrawing` | `chart.drawings.add(tool, {paneId, anchors})` | `{id}` |
+| `moveDrawing`, `setDrawingLocked`, `setDrawingVisible`, `removeDrawing`, `removeAllDrawings` | same | `chart.drawings.update`, `lock`, `show`, `remove`, `clear` | none |
+| `undoDrawing`, `redoDrawing` | `undo`, `redo` | `chart.drawings.undo`, `redo` | none |
+| `movePane`, `removePane`, `setPaneCollapsed`, `setPaneHeightWeight` | same | `chart.panes.move`, `remove`, `collapse`, `setHeightWeight` | none |
+| `snapshot` | `snapshot` | the snapshot document (see Snapshots) | `{document}` |
+| `restore` | `restore` | applies a snapshot document | none |
+| `screenshot` | `screenshot` | `workspace.screenshot()` | `{png}` |
+
+An op naming an indicator, drawing, pane, indicator type or drawing tool that does not exist throws on the page, and Swift sees `ChartError(code: .engine)`. A command holding a number that is not finite is never sent: it throws `ChartError(code: .unsupported)`. An unknown op throws `Unknown operation <op>`. DEBUG builds also register `debugLastBar` and `debugClickScreenshot` for tests.
+
+### Live bars
+
+`chartkit.push` takes `[{id, bars: [row, …]}, …]`, one entry per live subscription. `LiveBars` sends at most one push per display frame (`CADisplayLink` on iOS, a 16 ms timer on macOS) with the newest bar per opening time, sorted, and only one push is in flight at a time. Each row goes to that subscription's `onBar`, and an entry for a closed subscription is dropped.
+
+### Messages from the page
+
+| `kind` | Sent when | Swift |
+|---|---|---|
+| `bars` | Vela asks a provider for history | calls the source's `bars(for:)` and replies `{bars}`, `{unavailable: {finest, default}}` or `{error}` |
+| `symbols` | Vela lists a provider's symbols | replies `{symbols: [{ticker, description, type, icon}]}` |
+| `symbolInfo` | Vela asks about one symbol | replies `{info}` with Vela's keys, or `{}` |
+| `subscribe`, `unsubscribe` | Vela opens or closes a live subscription | opens or cancels the source's `liveBars` stream |
+| `load:start`, `load:end` | a load begins or ends | the phase moves to loading, then to ready or no data |
+| `ready` | the requested market has loaded and Vela is ready | the start ends; `initialIndicators` may be added |
+| `market:changed` | the symbol or timeframe changed | updates `symbol` and `timeframe` |
+| `priceStyle:change` | the user picked a style in Vela's menu, or a restore landed | updates `seriesStyle` |
+| `viewport:changed`, `crosshair` | at most once per animation frame, with a 100 ms fallback for a hidden page | updates `visibleRange`; feeds `crosshairMoves()` |
+| `tap` | the user taps the plot | feeds `taps()` |
+| `indicators`, `drawings`, `panes`, `drawingTool` | after any change, each list read whole once per microtask | updates `indicators.all`, `drawings.all`, `panes.all`, `drawings.activeTool` |
+| `state:changed` | Vela's debounced `state:changed`, about 500 ms after the last change | keeps the state for recovery; the controller saves it |
+| `share` | the screenshot button | hands the image to `ChartConfiguration.share` |
+| `clipboard` | drawings are copied or pasted | writes or reads the pasteboard |
+| `jsError` | `window.onerror`, an unhandled rejection or a snapshot that failed to restore | logged |
+
+A message with an unknown `kind`, malformed JSON or a missing field is logged and dropped with a `nil` reply. The page turns a `null` reply to a data request into a thrown error.
+
+### Bars and data errors
+
+- A bar travels as the row `[time, open, high, low, close, volume]`, and a bar without volume as five numbers. History and pushes alike are sorted by time, keep the last bar for each opening time and drop any bar with a value that is not finite.
+- `MarketDataError.timeframeUnavailable` becomes `{unavailable}`, which the page throws as `Vela.DataUnavailableError({reason: 'timeframe', finest, default})`. Vela ends the load and may switch to `default`.
+- Any other error becomes `{error}`, which Vela reads as an empty answer. Swift also reports it through `dataSourceErrors()` and records the market as failed for the load under way. A load that ends with no bars ends in `.noData` when its market failed or names a source the chart does not have, and in `.ready` otherwise: an empty answer without an error is a valid, empty chart.
+- Vela holds the load of a market no provider serves until one registers. The page ends such a load itself, with no bars, so a chart on an unknown source still reaches `ready`.
+
+### Snapshots
+
+For the Vela engine, `ChartSnapshot.document` is `{workspace, drawingsBySymbol, theme, candlesBeforeHollow?}`:
+
+- `workspace` is `workspace.getState()`, Vela's versioned state: layout, market, renderer config with colors and price style, indicators, the current drawings and preferences;
+- `drawingsBySymbol` maps each `SOURCE:TICKER` that has drawings to its `chart.drawings.toJSON()`;
+- `theme` is the theme Swift last set;
+- `candlesBeforeHollow` is the candle look hollow candles replaced, present only while they are on.
+
+`ChartSnapshot` wraps the document with a format version, the engine name `vela` and the engine version, read from `Web/VERSION`. Restoring sets the saved theme, runs `workspace.applyState` in place, puts the chart's own theme back so Vela re-bases the colors the saved theme gave it, replaces the per-symbol drawings and puts the current symbol's on the chart, then posts `priceStyle:change` with the restored style.
+
+Drawings stay per symbol through `setClearOnSymbolChange(true)`: a switch takes the drawings off (`drawing:replaced` with cause `symbol`), and the `market:changed` listener puts the new symbol's back with `fromJSON`, which also clears Vela's undo history. The page's per-symbol cache follows every drawing event while the drawings on the chart belong to the current symbol.
+
+### Screenshots
+
+Vela's screenshot button, its More menu entry and its `mod+alt+s` shortcut all call the workspace's `downloadScreenshot`, which saves through an `<a download>` click a web view cannot complete. `start` replaces `downloadScreenshot` on the instance with a function that posts `share` with `workspace.screenshot()`. Vela's own hook, `Vela.registerWidgetAction({id: 'screenshot'})`, is global and would replace the camera button with a pinned widget action, so it is not used.
+
+### Clipboard
+
+Vela never touches `navigator.clipboard`. Its drawing controller, `chart.drawings.ctrl`, keeps copied drawings in its own `clipboard` array, and the copy and paste shortcuts and `chart.drawings` all go through the controller's `copy(ids)` and `paste()`. `start` replaces both on the instance:
+
+- **copy** runs Vela's copy and, when it changed the array, posts `clipboard` with `action: "write"` and `{"kind": "chartkit.drawings", "drawings": […]}` as text. Swift writes one pasteboard item holding the text twice: as plain text and as the private type `dev.chartkit.drawings`.
+- **paste** posts `clipboard` with `action: "read"`. Swift answers only when the pasteboard holds `dev.chartkit.drawings`, so text copied in other apps never pastes. The page keeps only entries that `Vela.reviveDrawing` revives without throwing, since an entry that throws midway would leave Vela's undo step open, and then runs Vela's paste.
+
+### Icons
+
+A symbol's `iconURL` reaches the page as `chartkit://icons/<hash>`, the SHA-256 of the URL. The page cannot fetch the icon itself, so `IconCache` does: it registers only `http` and `https` URLs a source listed, accepts only `image/*` responses of at most 512 KB, and keeps them in memory and in the app's caches folder. Icons are served with `Access-Control-Allow-Origin: *`, so a screenshot that contains them is not tainted, and with `Content-Security-Policy: default-src 'none'` and `X-Content-Type-Options: nosniff`.
+
+### Lifecycle
+
+`VelaEngine` keeps one private `Lifecycle`: stopped, starting, shown, or ended after the web content process died. Each start checks after every `await` that it is still the current one, so a `stop()`, a later start or a process death overtakes it cleanly. When the process dies while a chart is shown, the engine restarts from the last `state:changed` document. A chart that dies again within 30 seconds of an automatic restart fails with `.webContentFailed` instead, and `ChartController.reload()` recovers it.
+
+## Upgrading Vela
+
+1. Run `Scripts/build-vela-bundle.sh <version>`. It installs the exact version with `--ignore-scripts`, bundles Vela's core and workspace with esbuild into `Web/vela-bundle.min.js`, runs the licence guard, rewrites `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and records the version in `Web/VERSION`.
+2. Run `node Scripts/vela-bundle/check-licenses.mjs Scripts/vela-bundle/meta.json` and review the diff. It fails on Vela's AGPL scripting packages, on Vela Pro, and on any licence other than MIT, Apache-2.0, ISC, BSD-2-Clause or BSD-3-Clause; when it passes, it writes `THIRD_PARTY_NOTICES.md` and `LICENSES/` again from the installed packages.
+3. Walk the checklist below against the new version's changelog and source, then run `swift test`: the engine tests in `Tests/ChartKitTests/Vela/` run the real bundle and fail when one of these behaviours changes.
+4. Update the version in `README.md` and the DocC `Licensing` article.
+
+The bridge depends on these parts of Vela:
+
+- **Workspace:** `new Vela.VelaWorkspace(selector, options)` with `layout`, `persist`, `live`, `symbol`, `timeframe`, `priceStyle`, `theme`, `layoutMode`, `timeframes`, `timezone`, `locale` and `topbar: {left, right}` using the widget ids `symbol`, `compare`, `timeframes`, `style`, `indicators`, `actions`, `undo-redo`, `panels`, `screenshot` and `fullscreen`; `workspace.chart`; `workspace.getState()`, `workspace.applyState(state)` applied in place, `workspace.setTheme(theme)` and `workspace.screenshot()` returning a PNG data URL or `null`; `workspace.on('state:changed')`, debounced and fired with `persist: false` too.
+- **Screenshots:** the instance method `workspace.downloadScreenshot`, called by the screenshot button, the More menu entry and `mod+alt+s`.
+- **Clipboard:** `chart.drawings.ctrl` with `copy(ids)`, `paste()` and the `clipboard` array, and the `Vela.reviveDrawing` export.
+- **Data:** `chart.data.registerProvider(name, provider)`, with the first load waiting until a provider that serves the symbol registers; `chart.data.resolve(symbol)` returning `null` for a market no provider serves; the provider shape `info()`, `getBars(ticker, timeframe, {from, to, limit})`, `listSymbols()`, `getSymbolInfo(ticker)`, `resolveSymbolIcon(symbol)` and `subscribe(ticker, timeframe, onBar)` returning an unsubscribe function; `Vela.DataUnavailableError`; other provider errors read as empty answers.
+- **Market and readiness:** `chart.market`, `chart.setMarket({symbol, timeframe, force})`, whose promise does not settle for a market no provider serves, and `chart.ready()`, which resolves when a restored market supersedes the waiting first load and never for a first load no provider serves.
+- **Load events:** `load:start`, fired inside the workspace constructor before any listener can attach, and `load:end` with `{symbol, timeframe, bars}`, including the 0-bar end of an unresolved first load.
+- **Other events:** `market:changed`, `priceStyle:change` with `{from, to}`, `viewport:changed`, `indicator:added`, `indicator:removed`, `indicator:inputs`, `indicator:moved`, `indicator:visibility`, `pane:changed`, `pane:moved`, `drawing:created`, `drawing:edited`, `drawing:removed`, `drawing:replaced` with `cause`, `drawing:history`, `drawing:groups` and `drawing:tool`.
+- **Renderer:** `chart.renderer.onCrosshairMove`, `onClick`, `set('priceStyle', …)`, `get('priceStyle')`, `getConfig().candles` with `bodyVisible` and `borderVisible`, and `applyConfig({candles})`. The `attribution` feature must stay on by default.
+- **Viewport:** `chart.getVisibleRange()`, `setVisibleRange({from, to})`, `setVisibleRangePreset(preset)`, `panBy(fraction)` and `Vela.timeframeToMs`.
+- **Indicators and panes:** `chart.availableNativeIndicators()` with `supported`, `Vela.getNativeIndicator(type, chart.i18n).inputsSchema()`, `chart.addNativeIndicator(type, {inputs})`, `chart.indicators()` handles with `nativeType`, `inputs`, `inputValues()`, `setInputs`, `setVisible` and `remove`, and `chart.panes` with `list()`, `moveIndicator`, `move`, `remove`, `collapse` and `setHeightWeight`.
+- **Drawings:** `chart.drawings` with `setClearOnSymbolChange`, `toJSON()`, `fromJSON()` clearing the undo history, `all()`, `add`, `update`, `lock`, `show`, `remove`, `clear`, `undo`, `redo`, `setTool` and `getTool`, and `Vela.getDrawingType(tool)`.
+- **The page:** the bundle runs under the page's Content-Security-Policy, with no network, workers, wasm or fonts, and the attribution link still points to `velacharts.dev`.
+- **Debug only:** `chart.orchestrator.rawBars` and the `.vela-widget-screenshot` button class, which the engine tests use.
+
+## Tests
+
+- Controller and domain tests run against `RecordingEngine` and need no WebKit.
+- Engine tests in `Tests/ChartKitTests/Vela/` run on macOS with a real `WKWebView` and the real bundle: history and live bars, several sources, drawings per symbol, snapshots, data errors, screenshots, the clipboard, icons, the navigation policy and the CSP. Wire payloads are pinned with inline snapshots.
+- `DocumentationSamplesTests` compiles the code samples of the README and the DocC articles.

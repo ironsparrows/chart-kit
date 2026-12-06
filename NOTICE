@@ -1,0 +1,10 @@
+ChartKit
+Copyright 2026 The ChartKit Authors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+ChartKit bundles the Vela charting library by LuxAlgo, which is licensed under
+the Apache License, Version 2.0, and the JavaScript packages Vela depends on.
+THIRD_PARTY_NOTICES.md lists each bundled package with its version and licence,
+and reproduces Vela's NOTICE, including its attribution requirement, in full.
+The licence texts are in LICENSES/.
