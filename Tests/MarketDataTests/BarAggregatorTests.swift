@@ -83,6 +83,52 @@ struct BarAggregatorTests {
         _ = aggregator.apply(trade: 100, size: 1, at: monday.addingTimeInterval(60), timeframe: .oneMinute)
         aggregator.seed(Bar(time: monday, open: 1, high: 1, low: 1, close: 1, volume: 1))
         let bar = aggregator.apply(trade: 101, size: 1, at: monday.addingTimeInterval(70), timeframe: .oneMinute)
-        #expect(bar.open == 100)
+        #expect(bar?.open == 100)
+    }
+
+    @Test
+    func `an older bucket after a newer one leaves the forming bar intact`() {
+        var aggregator = BarAggregator()
+        let newer = aggregator.apply(trade: 100, size: 1, at: monday.addingTimeInterval(61), timeframe: .oneMinute)
+        let stale = aggregator.apply(trade: 90, size: 1, at: monday.addingTimeInterval(59), timeframe: .oneMinute)
+        let next = aggregator.apply(trade: 101, size: 1, at: monday.addingTimeInterval(70), timeframe: .oneMinute)
+        #expect(stale == nil)
+        #expect(next == Bar(time: monday.addingTimeInterval(60), open: 100, high: 101, low: 100, close: 101, volume: 2))
+        #expect(newer?.close == 100)
+    }
+
+    @Test
+    func `an older trade in the same bucket does not change the close`() {
+        var aggregator = BarAggregator()
+        aggregator.apply(trade: 100, size: 1, at: monday.addingTimeInterval(30), timeframe: .oneMinute)
+        let stale = aggregator.apply(trade: 50, size: 1, at: monday.addingTimeInterval(10), timeframe: .oneMinute)
+        let next = aggregator.apply(trade: 102, size: 1, at: monday.addingTimeInterval(40), timeframe: .oneMinute)
+        #expect(stale == nil)
+        #expect(next == Bar(time: monday, open: 100, high: 102, low: 100, close: 102, volume: 2))
+    }
+
+    @Test
+    func `a seed from an older bucket after a rollover returns nothing`() {
+        var aggregator = BarAggregator()
+        aggregator.apply(trade: 100, size: 1, at: monday.addingTimeInterval(61), timeframe: .oneMinute)
+        #expect(aggregator.seed(Bar(time: monday, open: 1, high: 1, low: 1, close: 1, volume: 1)) == nil)
+    }
+
+    @Test
+    func `a seed of the same bucket merges with the trades applied`() {
+        var aggregator = BarAggregator()
+        aggregator.apply(trade: 100, size: 1, at: monday.addingTimeInterval(5), timeframe: .oneMinute)
+        aggregator.apply(trade: 120, size: 1, at: monday.addingTimeInterval(10), timeframe: .oneMinute)
+        let merged = aggregator.seed(Bar(time: monday, open: 99, high: 110, low: 95, close: 105, volume: 1.5))
+        #expect(merged == Bar(time: monday, open: 99, high: 120, low: 95, close: 120, volume: 2))
+        #expect(aggregator.seed(Bar(time: monday, open: 99, high: 110, low: 95, close: 105, volume: 1.5)) == nil)
+    }
+
+    @Test
+    func `a seed of the same bucket before any trade takes the candle close`() {
+        var aggregator = BarAggregator()
+        aggregator.seed(Bar(time: monday, open: 100, high: 110, low: 90, close: 105, volume: 10))
+        let again = aggregator.seed(Bar(time: monday, open: 100, high: 111, low: 90, close: 108, volume: 11))
+        #expect(again == Bar(time: monday, open: 100, high: 111, low: 90, close: 108, volume: 11))
     }
 }

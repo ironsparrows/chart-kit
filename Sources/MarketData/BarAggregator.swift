@@ -5,6 +5,8 @@ package import ChartKitCore
 /// weeks start Monday 00:00 and months are calendar months.
 package struct BarAggregator: Sendable {
     private var forming: Bar?
+    private var lastTrade: Date?
+    private var ticked = false
 
     package init() {}
 
@@ -33,8 +35,16 @@ package struct BarAggregator: Sendable {
     }
 
     /// Applies one trade to the forming bar and returns it. A trade in a later bucket starts a new bar.
-    package mutating func apply(trade price: Double, size: Double, at time: Date, timeframe: Timeframe) -> Bar {
+    ///
+    /// Returns `nil` and changes nothing for a trade that arrived out of order: one older than the
+    /// last applied trade, or in a bucket before the forming bar.
+    @discardableResult
+    package mutating func apply(trade price: Double, size: Double, at time: Date, timeframe: Timeframe) -> Bar? {
         let start = Self.bucketStart(of: time, timeframe: timeframe)
+        if let forming, start < forming.time { return nil }
+        if let lastTrade, time < lastTrade, forming?.time == start { return nil }
+        lastTrade = time
+        ticked = true
         guard var bar = forming, bar.time == start else {
             let bar = Bar(time: start, open: price, high: price, low: price, close: price, volume: size)
             forming = bar
@@ -48,10 +58,33 @@ package struct BarAggregator: Sendable {
         return bar
     }
 
-    /// Replaces the forming bar with `bar`, such as one fetched from REST, unless the forming bar is newer.
-    package mutating func seed(_ bar: Bar) {
-        if let forming, forming.time > bar.time { return }
-        forming = bar
+    /// Takes a bar fetched from REST into the forming bar and returns the result, or `nil` when nothing changed.
+    ///
+    /// An older bar is ignored and a newer one replaces the forming bar. For the same bucket the
+    /// bars merge: highest high, lowest low, larger volume, and the close of the last trade when
+    /// trades were applied.
+    @discardableResult
+    package mutating func seed(_ bar: Bar) -> Bar? {
+        guard let current = forming else {
+            forming = bar
+            ticked = false
+            return bar
+        }
+        if bar.time < current.time { return nil }
+        if bar.time > current.time {
+            forming = bar
+            ticked = false
+            lastTrade = nil
+            return bar
+        }
+        var merged = bar
+        merged.high = max(bar.high, current.high)
+        merged.low = min(bar.low, current.low)
+        merged.volume = (bar.volume ?? 0) >= (current.volume ?? 0) ? bar.volume : current.volume
+        if ticked { merged.close = current.close }
+        guard merged != current else { return nil }
+        forming = merged
+        return merged
     }
 
     private static func sum(_ a: Double?, _ b: Double?) -> Double? {

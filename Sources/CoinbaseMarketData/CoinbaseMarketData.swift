@@ -147,8 +147,7 @@ public struct CoinbaseMarketData: MarketDataSource {
     ) async throws {
         let request = BarRequest(symbol: symbol, timeframe: timeframe, range: .init(limit: 1))
         guard let latest = try await bars(for: request).last else { return }
-        aggregator.withLock { $0.seed(latest) }
-        continuation.yield(latest)
+        if let bar = aggregator.withLock({ $0.seed(latest) }) { continuation.yield(bar) }
     }
 
     private func follow(
@@ -163,7 +162,7 @@ public struct CoinbaseMarketData: MarketDataSource {
             let bar = aggregator.withLock {
                 $0.apply(trade: tick.price, size: tick.size, at: tick.time, timeframe: timeframe)
             }
-            continuation.yield(bar)
+            if let bar { continuation.yield(bar) }
         }
     }
 }
