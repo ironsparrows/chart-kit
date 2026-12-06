@@ -5,12 +5,12 @@ import WebKit
 
 @Suite("Web view host", .timeLimit(.minutes(1)))
 struct WebViewHostTests {
-    /// Counts callbacks and replies to every message with `reply`.
+    /// Counts callbacks and replies to every message with `reply`, a JSON text.
     final class Probe {
         var messages: [String] = []
         var urls: [URL] = []
         var terminations = 0
-        var reply: String? = "ok"
+        var reply: String? = #""ok""#
 
         func makeHost() -> WebViewHost {
             WebViewHost(
@@ -62,6 +62,7 @@ struct WebViewHostTests {
         let host = Probe().makeHost()
         defer { host.teardown() }
         try await host.load()
+        _ = try await host.webView.callAsyncJavaScript("delete window.chartkit.push", contentWorld: .page)
 
         await #expect(throws: ChartError.self) { try await host.call(.push, json: "{}") }
     }

@@ -41,6 +41,16 @@ extension ChartControllerTests {
                 ])
         }
 
+        @Test func `two data sources whose names differ only in case are refused`() async {
+            await #expect(processExitsWith: .failure) {
+                await MainActor.run {
+                    _ = ChartController(
+                        engine: RecordingEngine(), dataSources: [MemorySource(name: "mem"), MemorySource(name: "MEM")],
+                        symbol: "MEM:X", timeframe: .oneHour)
+                }
+            }
+        }
+
         @Test(arguments: [(EngineEvent.loading, ChartPhase.loading), (.ready, .ready), (.noData, .noData)])
         func `engine events set the phase`(event: EngineEvent, phase: ChartPhase) async {
             let (controller, engine) = await ChartControllerTests.started()

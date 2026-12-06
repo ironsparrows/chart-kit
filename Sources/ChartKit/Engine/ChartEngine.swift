@@ -15,6 +15,9 @@ protocol ChartEngine: AnyObject {
     /// The view that shows the chart.
     var platformView: PlatformView { get }
     /// Everything the chart reports, in order.
+    ///
+    /// One stream serves the engine's whole life, across `stop` and a later `start`: the controller reads it once
+    /// and stops only when it is released.
     var events: AsyncStream<EngineEvent> { get }
     /// Loads the chart and shows `setup`.
     func start(_ setup: EngineSetup) async throws(ChartError)

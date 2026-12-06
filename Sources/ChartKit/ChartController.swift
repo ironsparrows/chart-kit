@@ -79,6 +79,9 @@ public final class ChartController {
     private(set) var handledEvents = 0
 
     /// Creates a controller over the Vela chart that reads bars from `dataSources`.
+    ///
+    /// A symbol's source picks the data source whose `name` matches it, ignoring case; a symbol without a source
+    /// reads from the first. Source names must differ, ignoring case.
     public convenience init(
         dataSources: [any MarketDataSource],
         symbol: Symbol,
@@ -87,7 +90,9 @@ public final class ChartController {
         theme: ChartTheme = .automatic,
         configuration: ChartConfiguration = .init()
     ) {
-        fatalError("Vela engine arrives in Task 10")
+        self.init(
+            engine: VelaEngine(), dataSources: dataSources, symbol: symbol, timeframe: timeframe,
+            seriesStyle: seriesStyle, theme: theme, configuration: configuration)
     }
 
     /// Creates a controller over the Vela chart that reads bars from one source.
@@ -113,6 +118,8 @@ public final class ChartController {
         theme: ChartTheme = .automatic,
         configuration: ChartConfiguration = .init()
     ) {
+        let names = dataSources.map { $0.name.uppercased() }
+        precondition(Set(names).count == names.count, "Data source names must differ ignoring case: \(names).")
         self.engine = engine
         self.dataSources = dataSources
         self.symbol = symbol
@@ -124,6 +131,7 @@ public final class ChartController {
     }
 
     isolated deinit {
+        engine.stop()
         eventsTask?.cancel()
         drainTask?.cancel()
         saveTask?.cancel()
