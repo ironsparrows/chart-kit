@@ -38,7 +38,7 @@ package struct URLSessionWebSocketConnector: WebSocketConnector {
             switch try await task.receive() {
             case .string(let text): text
             case .data(let data): String(decoding: data, as: UTF8.self)
-            @unknown default: ""
+            @unknown default: throw URLError(.cannotParseResponse)
             }
         }
 

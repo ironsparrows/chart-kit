@@ -1,5 +1,4 @@
 package import Foundation
-import Synchronization
 package import ChartKitCore
 
 /// Streams text messages from `url`, reconnecting after any failure.
@@ -16,22 +15,23 @@ package func reconnectingMessages(
     maxFailures: Int = 10
 ) -> AsyncThrowingStream<String, any Error> {
     AsyncThrowingStream { continuation in
-        let current = Mutex<(any WebSocketConnection)?>(nil)
         let task = Task {
             var failures = 0
             while !Task.isCancelled {
                 do {
                     let connection = try await connector.connect(url)
-                    current.withLock { $0 = connection }
-                    defer {
+                    defer { connection.close() }
+                    if Task.isCancelled { break }
+                    // `receive()` ignores task cancellation, so cancelling must close the socket.
+                    try await withTaskCancellationHandler {
+                        try await onOpen(connection)
+                        while true {
+                            let message = try await connection.receive()
+                            failures = 0
+                            continuation.yield(message)
+                        }
+                    } onCancel: {
                         connection.close()
-                        current.withLock { $0 = nil }
-                    }
-                    try await onOpen(connection)
-                    while true {
-                        let message = try await connection.receive()
-                        failures = 0
-                        continuation.yield(message)
                     }
                 } catch {
                     if Task.isCancelled { break }
@@ -45,9 +45,6 @@ package func reconnectingMessages(
             }
             continuation.finish()
         }
-        continuation.onTermination = { _ in
-            task.cancel()
-            current.withLock { $0 }?.close()
-        }
+        continuation.onTermination = { _ in task.cancel() }
     }
 }

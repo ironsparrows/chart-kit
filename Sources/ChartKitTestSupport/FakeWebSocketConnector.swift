@@ -28,11 +28,29 @@ package final class FakeWebSocketConnector: WebSocketConnector {
         var connections: [Connection] = []
     }
 
-    private let state: Mutex<State>
+    private struct Gate {
+        var isOpen: Bool
+        var waiters: [CheckedContinuation<Void, Never>] = []
+    }
 
-    /// Creates a connector that plays `scripts` in order.
-    package init(scripts: [Script]) {
+    private let state: Mutex<State>
+    private let gate: Mutex<Gate>
+
+    /// Creates a connector that plays `scripts` in order. With `holdsConnect`, every `connect`
+    /// suspends until `releaseConnects()`.
+    package init(scripts: [Script], holdsConnect: Bool = false) {
         state = Mutex(State(scripts: scripts))
+        gate = Mutex(Gate(isOpen: !holdsConnect))
+    }
+
+    /// Lets suspended and future `connect` calls proceed.
+    package func releaseConnects() {
+        let waiters = gate.withLock { gate in
+            gate.isOpen = true
+            defer { gate.waiters = [] }
+            return gate.waiters
+        }
+        for waiter in waiters { waiter.resume() }
     }
 
     /// The sockets opened so far, oldest first.
@@ -44,6 +62,13 @@ package final class FakeWebSocketConnector: WebSocketConnector {
 
     package func connect(_ url: URL) async throws -> any WebSocketConnection {
         count.withLock { $0 += 1 }
+        await withCheckedContinuation { continuation in
+            let isOpen = gate.withLock { gate in
+                if !gate.isOpen { gate.waiters.append(continuation) }
+                return gate.isOpen
+            }
+            if isOpen { continuation.resume() }
+        }
         let script = state.withLock { $0.scripts.isEmpty ? nil : $0.scripts.removeFirst() }
         guard case .open(let steps)? = script else { throw Failure() }
         let connection = Connection(steps: steps)

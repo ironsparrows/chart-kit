@@ -69,4 +69,25 @@ struct ReconnectingWebSocketTests {
         _ = await task.result
         #expect(connector.connections.first?.isClosed == true)
     }
+
+    @Test
+    func `cancelling while connecting closes the socket once connect returns`() async throws {
+        let connector = FakeWebSocketConnector(scripts: [.open([])], holdsConnect: true)
+        let task = Task {
+            let stream = reconnectingMessages(
+                url: url, connector: connector, onOpen: { _ in }, retry: Backoff { _ in })
+            for try await _ in stream {}
+        }
+        while connector.connectCount == 0 { await Task.yield() }
+        task.cancel()
+        connector.releaseConnects()
+        _ = await task.result
+        // The producer winds down after the consumer; wait for it, bounded so a regression fails.
+        var spins = 0
+        while connector.connections.first?.isClosed != true, spins < 100_000 {
+            spins += 1
+            await Task.yield()
+        }
+        #expect(connector.connections.first?.isClosed == true)
+    }
 }
