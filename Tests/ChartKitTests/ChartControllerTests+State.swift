@@ -48,11 +48,13 @@ extension ChartControllerTests {
             let (controller, engine) = await ChartControllerTests.started(
                 configuration: ChartConfiguration(stateStore: store))
             controller.saveDelay = .milliseconds(20)
-            engine.replies = [.snapshot(Self.saved)]
+            engine.replies = []
             for _ in 0..<5 { engine.emit(.stateChanged) }
             await engine.settle()
             try await Task.sleep(for: .milliseconds(120))
-            #expect(await store.saves == [Self.saved])
+            await engine.settle()
+            #expect(engine.commands.filter { $0 == .snapshot }.count == 1)
+            #expect(await store.saves.count == 1)
         }
 
         @Test func `a snapshot from another engine is refused`() async {
@@ -95,16 +97,74 @@ extension ChartControllerTests {
             #expect(engine.setup?.snapshot == nil)
             #expect(!controller.restoredFromStore)
             #expect(controller.phase == .starting)
+            #expect(engine.startCount == 1)
         }
 
-        @Test func `reload restarts the engine from the saved snapshot`() async {
+        @Test func `an incompatible stored snapshot starts with no snapshot`() async {
+            let other = ChartSnapshot(engine: "other", engineVersion: "1", document: .null)
+            let (controller, engine) = await ChartControllerTests.started(
+                configuration: ChartConfiguration(stateStore: InMemoryStateStore(stored: other)))
+            #expect(engine.setup?.snapshot == nil)
+            #expect(!controller.restoredFromStore)
+            #expect(engine.startCount == 1)
+        }
+
+        @Test func `reload restarts the engine from a fresh snapshot`() async {
             let store = InMemoryStateStore(stored: Self.saved)
             let (controller, engine) = await ChartControllerTests.started(
                 configuration: ChartConfiguration(stateStore: store))
+            let fresh = ChartSnapshot(engine: "vela", engineVersion: "1", document: .string("fresh"))
+            engine.snapshotReply = fresh
             await controller.reload()
             #expect(engine.stopCount == 1)
             #expect(engine.startCount == 2)
+            #expect(engine.setup?.snapshot == fresh)
+        }
+
+        @Test func `reload without a store restarts from the engine's snapshot`() async {
+            let (controller, engine) = await ChartControllerTests.started()
+            engine.snapshotReply = Self.saved
+            await controller.reload()
             #expect(engine.setup?.snapshot == Self.saved)
+        }
+
+        @Test func `reload falls back to the snapshot saved by the last burst`() async throws {
+            let (controller, engine) = await ChartControllerTests.started()
+            controller.saveDelay = .milliseconds(10)
+            engine.snapshotReply = Self.saved
+            engine.emit(.stateChanged)
+            await engine.settle()
+            try await Task.sleep(for: .milliseconds(100))
+            await engine.settle()
+            engine.performError = ChartError(code: .engine, message: "busy")
+            await controller.reload()
+            #expect(engine.setup?.snapshot == Self.saved)
+        }
+
+        @Test func `commands and events flow after a reload`() async {
+            let (controller, engine) = await ChartControllerTests.started()
+            await controller.reload()
+            engine.clearCommands()
+            controller.seriesStyle = .line
+            engine.emit(.loading)
+            await engine.settle()
+            #expect(engine.commands == [.setSeriesStyle(.line)])
+            #expect(controller.phase == .loading)
+        }
+
+        @Test func `a reload while the chart is starting does nothing`() async {
+            let engine = RecordingEngine()
+            engine.holdsStart = true
+            let controller = ChartController(
+                engine: engine, symbol: "BINANCE:BTCUSDT", timeframe: .oneHour)
+            engine.controller = controller
+            let starting = Task { await controller.start() }
+            while engine.startCount == 0 { await Task.yield() }
+            await controller.reload()
+            #expect(engine.startCount == 1)
+            #expect(engine.stopCount == 0)
+            engine.releaseStart()
+            await starting.value
         }
     }
 }

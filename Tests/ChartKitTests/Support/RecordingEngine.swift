@@ -21,6 +21,8 @@ final class RecordingEngine: ChartEngine {
     private(set) var commands: [EngineCommand] = []
     private(set) var setup: EngineSetup?
     var replies: [EngineReply] = []
+    /// What a `.snapshot` command returns when no scripted reply is queued.
+    var snapshotReply = ChartSnapshot(engine: "vela", engineVersion: "test", document: .null)
     var startError: ChartError?
     /// While true, `start` suspends until `releaseStart()`.
     var holdsStart = false
@@ -55,7 +57,8 @@ final class RecordingEngine: ChartEngine {
         commands.append(command)
         if isHolding { await withCheckedContinuation { held = $0 } }
         if let performError { throw performError }
-        return replies.isEmpty ? .none : replies.removeFirst()
+        if replies.isEmpty { return command == .snapshot ? .snapshot(snapshotReply) : .none }
+        return replies.removeFirst()
     }
 
     func emit(_ event: EngineEvent) {

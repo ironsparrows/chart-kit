@@ -63,7 +63,9 @@ public final class ChartController {
     @ObservationIgnored private var hasSeededIndicators = false
     /// How long the chart waits after the last state change before saving.
     @ObservationIgnored var saveDelay: Duration = .seconds(1)
-    @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var eventsTask: Task<Void, Never>?
+    @ObservationIgnored private var drainTask: Task<Void, Never>?
+    @ObservationIgnored private var isBooting = false
     @ObservationIgnored private var commands: AsyncStream<QueuedCommand>
     @ObservationIgnored private var commandContinuation: AsyncStream<QueuedCommand>.Continuation
     @ObservationIgnored private var waiters: [Int: CheckedContinuation<Result<EngineReply, ChartError>, Never>] = [:]
@@ -122,7 +124,8 @@ public final class ChartController {
     }
 
     isolated deinit {
-        tasks.forEach { $0.cancel() }
+        eventsTask?.cancel()
+        drainTask?.cancel()
         saveTask?.cancel()
         commandContinuation.finish()
         crosshairBroadcast.finish()
@@ -148,12 +151,15 @@ public final class ChartController {
     public func start() async {
         guard !isStarted else { return }
         isStarted = true
+        isBooting = true
         var loaded: ChartSnapshot?
         if let store = configuration.stateStore {
             do {
                 loaded = try await store.load()
+                if let snapshot = loaded { try validate(snapshot) }
             } catch {
-                logger.error("Loading saved chart state failed: \(String(describing: error))")
+                logger.error("Ignoring saved chart state: \(String(describing: error))")
+                loaded = nil
             }
         }
         restoredFromStore = loaded != nil
@@ -161,15 +167,19 @@ public final class ChartController {
         await boot(snapshot: loaded)
     }
 
-    /// Restarts the engine from the last saved snapshot and loads the current market again.
+    /// Restarts the engine from a fresh snapshot of the running chart, or the last one saved, and
+    /// loads the current market again. Does nothing while the chart is starting.
     public func reload() async {
-        guard isStarted || isFailed else { return }
+        guard (isStarted || isFailed), !isBooting else { return }
+        isBooting = true
+        // A busy queue could stall the restart, so only an idle engine is asked.
+        if isRunning, pendingCommands == 0, let fresh = try? await snapshot() { lastSnapshot = fresh }
         isStarted = true
-        tasks.forEach { $0.cancel() }
-        tasks = []
+        isRunning = false
+        drainTask?.cancel()
+        drainTask = nil
         saveTask?.cancel()
         saveTask = nil
-        isRunning = false
         resetQueue()
         engine.stop()
         phase = .starting
@@ -178,13 +188,15 @@ public final class ChartController {
 
     private func boot(snapshot: ChartSnapshot?) async {
         lastSnapshot = snapshot
-        let events = engine.events
-        tasks.append(Task { [weak self] in
-            for await event in events {
-                guard let self else { return }
-                handle(event)
+        if eventsTask == nil {
+            let events = engine.events
+            eventsTask = Task { [weak self] in
+                for await event in events {
+                    guard let self else { return }
+                    handle(event)
+                }
             }
-        })
+        }
         let setup = EngineSetup(
             sources: dataSources, symbol: symbol, timeframe: timeframe, seriesStyle: seriesStyle,
             theme: theme.resolved(isDark: isDark), configuration: configuration, snapshot: snapshot)
@@ -192,16 +204,15 @@ public final class ChartController {
             try await engine.start(setup)
         } catch {
             phase = .failed(error)
-            tasks.forEach { $0.cancel() }
-            tasks = []
             resetQueue()
             isStarted = false
+            isBooting = false
             return
         }
         let commands = commands
         let generation = queueGeneration
         let engine = engine
-        tasks.append(Task { [weak self] in
+        drainTask = Task { [weak self] in
             for await queued in commands {
                 let result: Result<EngineReply, ChartError>
                 do throws(ChartError) {
@@ -211,8 +222,9 @@ public final class ChartController {
                 }
                 self?.finish(queued, result: result, generation: generation)
             }
-        })
+        }
         isRunning = true
+        isBooting = false
         seedInitialIndicatorsIfReady()
     }
 
@@ -230,6 +242,11 @@ public final class ChartController {
     /// Throws `ChartError.Code.incompatibleSnapshot` when another engine produced it or it was
     /// written in a newer format.
     public func restore(_ snapshot: ChartSnapshot) async throws(ChartError) {
+        try validate(snapshot)
+        try await perform(.restore(snapshot))
+    }
+
+    private func validate(_ snapshot: ChartSnapshot) throws(ChartError) {
         guard snapshot.engine == engine.name else {
             throw ChartError(
                 code: .incompatibleSnapshot,
@@ -240,11 +257,9 @@ public final class ChartController {
                 code: .incompatibleSnapshot,
                 message: "Snapshot format \(snapshot.format) is newer than \(ChartSnapshot.currentFormat).")
         }
-        try await perform(.restore(snapshot))
     }
 
     private func scheduleSave() {
-        guard let store = configuration.stateStore else { return }
         saveTask?.cancel()
         let delay = saveDelay
         saveTask = Task { [weak self] in
@@ -254,7 +269,7 @@ public final class ChartController {
                 let snapshot = try await snapshot()
                 guard !Task.isCancelled else { return }
                 lastSnapshot = snapshot
-                try await store.save(snapshot)
+                try await configuration.stateStore?.save(snapshot)
             } catch {
                 logger.error("Saving chart state failed: \(String(describing: error))")
             }
