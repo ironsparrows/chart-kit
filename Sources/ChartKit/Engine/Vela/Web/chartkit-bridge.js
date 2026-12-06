@@ -23,9 +23,12 @@
   let theme = null;
   // Operations for tests, registered only when Swift starts a debug build.
   let debugOperations = {};
+  // The id of the start that loaded this page. Every message carries it, so Swift can drop the messages of a page
+  // that outlived its start.
+  let session = null;
 
   async function post(message) {
-    const reply = await native.postMessage(JSON.stringify(message));
+    const reply = await native.postMessage(JSON.stringify({ ...message, session }));
     return typeof reply === 'string' ? JSON.parse(reply) : null;
   }
 
@@ -105,13 +108,15 @@
   function forwardEvents() {
     // Vela's `ready()` also resolves when a restored market replaces the first load, before that market loads,
     // so `ready` waits for the load of the market the chart asks for as well. It goes before that load's
-    // `load:end`, which tells whether the market had bars.
+    // `load:end`, which tells whether the market had bars. A first load of a market no source serves never
+    // resolves `ready()`, so the end of that load is enough.
     let velaReady = false;
     let readyPosted = false;
     let loadedMarket = null;
+    let loadedMarketUnserved = false;
     const requestedMarket = () => `${symbolKey(chart.market.symbol)}|${chart.market.timeframe}`;
     function postReadyOnceLoaded() {
-      if (readyPosted || !velaReady || loadedMarket !== requestedMarket()) return;
+      if (readyPosted || !(velaReady || loadedMarketUnserved) || loadedMarket !== requestedMarket()) return;
       readyPosted = true;
       post({ kind: 'ready' });
       postVisibleRange(chart.getVisibleRange());
@@ -121,6 +126,7 @@
     chart.on('load:start', () => post({ kind: 'load:start' }));
     chart.on('load:end', (event) => {
       loadedMarket = `${symbolKey(event.symbol)}|${event.timeframe}`;
+      loadedMarketUnserved = chart.data.resolve(event.symbol) === null;
       postReadyOnceLoaded();
       post({ kind: 'load:end', symbol: event.symbol, timeframe: event.timeframe, bars: event.bars });
     });
@@ -523,6 +529,7 @@
     // and then registers the sources.
     start(payload) {
       const options = JSON.parse(payload);
+      session = options.session;
       // The first load begins inside the constructor, before any listener can be attached. It waits for a
       // provider that serves the symbol.
       post({ kind: 'load:start' });

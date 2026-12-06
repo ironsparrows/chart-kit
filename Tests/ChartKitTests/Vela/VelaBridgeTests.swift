@@ -36,7 +36,7 @@ struct VelaBridgeTests {
 
     @Test func `a bars request decodes`() throws {
         let inbound = try VelaBridge.decodeInbound(
-            #"{"kind":"bars","source":"BINANCE","ticker":"BTCUSDT","timeframe":"60","limit":500}"#)
+            #"{"kind":"bars","source":"BINANCE","ticker":"BTCUSDT","timeframe":"60","limit":500}"#).inbound
         #expect(inbound == .bars(BarRequest(symbol: "BINANCE:BTCUSDT", timeframe: .oneHour, range: .init(limit: 500))))
     }
 
@@ -82,12 +82,12 @@ struct VelaBridgeTests {
         (#"{"kind":"viewport:changed"}"#, .visibleRangeChanged(nil)),
     ])
     func `each page message decodes`(json: String, expected: VelaBridge.Inbound) throws {
-        #expect(try VelaBridge.decodeInbound(json) == expected)
+        #expect(try VelaBridge.decodeInbound(json).inbound == expected)
     }
 
     @Test func `pointer events decode`() throws {
         let crosshair = try VelaBridge.decodeInbound(
-            #"{"kind":"crosshair","time":3600000,"price":101.5,"paneId":"main","values":{"close":101},"ohlc":{"time":3600000,"open":1,"high":2,"low":0.5,"close":1.5,"volume":7}}"#)
+            #"{"kind":"crosshair","time":3600000,"price":101.5,"paneId":"main","values":{"close":101},"ohlc":{"time":3600000,"open":1,"high":2,"low":0.5,"close":1.5,"volume":7}}"#).inbound
         let hour = Date(timeIntervalSince1970: 3_600)
         #expect(
             crosshair
@@ -95,15 +95,20 @@ struct VelaBridgeTests {
                     Crosshair(
                         time: hour, price: 101.5, pane: "main",
                         bar: Bar(time: hour, open: 1, high: 2, low: 0.5, close: 1.5, volume: 7), values: ["close": 101])))
-        #expect(try VelaBridge.decodeInbound(#"{"kind":"crosshair","time":null,"price":null,"values":{}}"#) == .crosshair(nil))
+        #expect(try VelaBridge.decodeInbound(#"{"kind":"crosshair","time":null,"price":null,"values":{}}"#).inbound == .crosshair(nil))
         #expect(
-            try VelaBridge.decodeInbound(#"{"kind":"tap","time":0,"price":99,"paneId":"main"}"#)
+            try VelaBridge.decodeInbound(#"{"kind":"tap","time":0,"price":99,"paneId":"main"}"#).inbound
                 == .tap(ChartTap(time: Date(timeIntervalSince1970: 0), price: 99, pane: "main")))
-        #expect(try VelaBridge.decodeInbound(#"{"kind":"tap","time":null,"price":null,"paneId":null}"#) == .tap(ChartTap()))
+        #expect(try VelaBridge.decodeInbound(#"{"kind":"tap","time":null,"price":null,"paneId":null}"#).inbound == .tap(ChartTap()))
+    }
+
+    @Test func `a page message carries the session of the start that loaded its page`() throws {
+        #expect(try VelaBridge.decodeInbound(#"{"kind":"ready","session":3}"#).session == 3)
+        #expect(try VelaBridge.decodeInbound(#"{"kind":"ready","session":null}"#).session == nil)
     }
 
     @Test func `an unknown message is rejected`() {
-        #expect(throws: (any Error).self) { try VelaBridge.decodeInbound(#"{"kind":"nope"}"#) }
+        #expect(throws: (any Error).self) { try VelaBridge.decodeInbound(#"{"kind":"nope"}"#).inbound }
     }
 
     @Test(arguments: [
@@ -115,7 +120,7 @@ struct VelaBridgeTests {
         #"{"kind":"state:changed"}"#,
     ])
     func `a malformed message is rejected`(json: String) {
-        #expect(throws: (any Error).self) { try VelaBridge.decodeInbound(json) }
+        #expect(throws: (any Error).self) { try VelaBridge.decodeInbound(json).inbound }
     }
 
     @Test func `symbol info uses Vela's keys`() throws {
@@ -173,13 +178,14 @@ struct VelaBridgeTests {
                 layoutMode: .compact, timeframes: [.oneMinute, .oneHour, .oneDay], locale: Locale(identifier: "el_GR"),
                 timeZone: TimeZone(identifier: "Europe/Athens")!),
             snapshot: nil)
-        assertInlineSnapshot(of: try pretty(VelaBridge.startJSON(setup, debug: true)), as: .lines) {
+        assertInlineSnapshot(of: try pretty(VelaBridge.startJSON(setup, session: 7, debug: true)), as: .lines) {
             """
             {
               "debug" : true,
               "layoutMode" : "mobile",
               "locale" : "el-GR",
               "priceStyle" : "heikinashi",
+              "session" : 7,
               "sources" : [
                 {
                   "displayName" : "mem",
@@ -208,7 +214,7 @@ struct VelaBridgeTests {
             sources: [], symbol: "X", timeframe: .oneHour, seriesStyle: .candles, theme: .custom(colors),
             configuration: ChartConfiguration(), snapshot: nil)
         let payload = try #require(
-            JSONSerialization.jsonObject(with: Data(VelaBridge.startJSON(setup, debug: false).utf8)) as? [String: Any])
+            JSONSerialization.jsonObject(with: Data(VelaBridge.startJSON(setup, session: 1, debug: false).utf8)) as? [String: Any])
         let theme = try #require(payload["theme"] as? [String: String])
         #expect(
             theme == [

@@ -108,7 +108,7 @@ extension VelaBridgeTests {
             configuration: ChartConfiguration(),
             snapshot: ChartSnapshot(engine: "vela", engineVersion: "0.11.1", document: document))
         let payload = try #require(
-            JSONSerialization.jsonObject(with: Data(VelaBridge.startJSON(setup, debug: false).utf8)) as? [String: Any])
+            JSONSerialization.jsonObject(with: Data(VelaBridge.startJSON(setup, session: 1, debug: false).utf8)) as? [String: Any])
         let snapshot = try #require(payload["snapshot"] as? [String: Any])
         #expect(snapshot["workspace"] as? [String: Int] == ["version": 1])
         #expect(snapshot["drawingsBySymbol"] as? [String: Int] == [:])
@@ -134,7 +134,7 @@ extension VelaBridgeTests {
                 sources: [], symbol: "X", timeframe: .oneHour, seriesStyle: style, theme: .builtIn("dark"),
                 configuration: ChartConfiguration(), snapshot: nil)
             return try #require(
-                JSONSerialization.jsonObject(with: Data(VelaBridge.startJSON(setup, debug: false).utf8)) as? [String: Any])
+                JSONSerialization.jsonObject(with: Data(VelaBridge.startJSON(setup, session: 1, debug: false).utf8)) as? [String: Any])
         }
         let hollow = try start(.hollowCandles), filled = try start(.candles)
         #expect(hollow["priceStyle"] as? String == "candles")
@@ -155,7 +155,7 @@ extension VelaBridgeTests {
             {"key":"color","title":"Color","type":"color","defval":"#787b86"},\
             {"key":"fill","title":"Fill","type":"bool","defval":true},\
             {"key":"anchor","title":"Anchor","type":"time","defval":0,"min":0}]}]}
-            """)
+            """).inbound
         let schema = [
             IndicatorInput(key: "length", title: "Length", kind: .int, defaultValue: .int(14), range: 1...5_000),
             IndicatorInput(
@@ -186,7 +186,7 @@ extension VelaBridgeTests {
             """
             {"kind":"drawings","drawings":[{"id":"dw-1","type":"trendline","paneId":"price",\
             "anchors":[{"time":0,"price":100},{"time":3600000,"price":101.5}],"locked":true,"visible":false}]}
-            """)
+            """).inbound
         let anchors = [
             ChartPoint(time: Date(timeIntervalSince1970: 0), price: 100),
             ChartPoint(time: Date(timeIntervalSince1970: 3_600), price: 101.5),
@@ -203,7 +203,7 @@ extension VelaBridgeTests {
             """
             {"kind":"panes","panes":[{"id":"price","kind":"price","collapsed":false,"heightWeight":3,"indicators":["native-1"]},\
             {"id":"pane-native-2","kind":"study","collapsed":true,"indicators":["native-2","native-3"]}]}
-            """)
+            """).inbound
         #expect(
             inbound
                 == .panesChanged([
@@ -215,13 +215,13 @@ extension VelaBridgeTests {
     }
 
     @Test func `the active drawing tool decodes`() throws {
-        #expect(try VelaBridge.decodeInbound(#"{"kind":"drawingTool","tool":"hline"}"#) == .drawingToolChanged(.horizontalLine))
-        #expect(try VelaBridge.decodeInbound(#"{"kind":"drawingTool","tool":null}"#) == .drawingToolChanged(nil))
+        #expect(try VelaBridge.decodeInbound(#"{"kind":"drawingTool","tool":"hline"}"#).inbound == .drawingToolChanged(.horizontalLine))
+        #expect(try VelaBridge.decodeInbound(#"{"kind":"drawingTool","tool":null}"#).inbound == .drawingToolChanged(nil))
     }
 
     @Test func `a crosshair value that is not a number is dropped`() throws {
         let inbound = try VelaBridge.decodeInbound(
-            #"{"kind":"crosshair","time":0,"price":1,"values":{"close":101,"sma":null}}"#)
+            #"{"kind":"crosshair","time":0,"price":1,"values":{"close":101,"sma":null}}"#).inbound
         #expect(inbound == .crosshair(Crosshair(time: Date(timeIntervalSince1970: 0), price: 1, values: ["close": 101])))
     }
 
@@ -231,7 +231,7 @@ extension VelaBridgeTests {
         #"{"kind":"panes","panes":[{"id":"x","kind":"overlay","collapsed":false,"indicators":[]}]}"#,
     ])
     func `a malformed list is rejected`(json: String) {
-        #expect(throws: (any Error).self) { try VelaBridge.decodeInbound(json) }
+        #expect(throws: (any Error).self) { try VelaBridge.decodeInbound(json).inbound }
     }
 
     @Test func `the catalog reply carries each indicator's inputs`() throws {

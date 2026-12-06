@@ -48,7 +48,8 @@ import WebKit
         let reply = try await host.webView.callAsyncJavaScript(
             "return await chartkit.post({ hello: 1 })", contentWorld: .page)
         #expect(reply as? String == "ok")
-        #expect(probe.messages == [#"{"hello":1}"#])
+        // A page that has not started stamps no session.
+        #expect(probe.messages == [#"{"hello":1,"session":null}"#])
     }
 
     @Test func `page messages reach Swift in the order the page posted them`() async throws {
@@ -60,7 +61,7 @@ import WebKit
         _ = try await host.webView.callAsyncJavaScript(
             "await Promise.all(Array.from({ length: 200 }, (_, index) => chartkit.post({ index })))",
             contentWorld: .page)
-        #expect(probe.messages == (0..<200).map { #"{"index":\#($0)}"# })
+        #expect(probe.messages == (0..<200).map { #"{"index":\#($0),"session":null}"# })
     }
 
     @Test func `call runs a page function with the json payload`() async throws {
@@ -108,6 +109,7 @@ import WebKit
 
         _ = try await host.webView.callAsyncJavaScript(
             "setTimeout(() => { location.href = target }, 0)", arguments: ["target": target], contentWorld: .page)
+        // A cancelled navigation leaves no trace to wait for, so one that went through gets time to land.
         try await Task.sleep(for: .milliseconds(500))
 
         #expect(host.webView.url?.scheme == "chartkit")

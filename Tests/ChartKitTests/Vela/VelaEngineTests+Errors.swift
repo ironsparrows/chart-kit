@@ -47,8 +47,9 @@ extension VelaEngineTests {
 
         // A later load of an empty market ends the same way.
         controller.symbol = "MEM:B"
+        // The switch ends once the load has, and the page posts the end of the load before that.
         try await until { source.requests.contains { $0.symbol == "MEM:B" } && controller.pendingCommands == 0 }
-        try await settle()
+        try await untilPageMessagesHandled(controller)
         #expect(controller.phase == .ready)
         #expect(try await engine.debugLastBar() == nil)
     }
@@ -66,6 +67,22 @@ extension VelaEngineTests {
         #expect(failure.message == "No data source is named NOPE.")
         try await until { controller.phase == .noData }
         #expect(source.requests.isEmpty)
+    }
+
+    @Test func `a chart that starts on an unknown source is ready and adds its initial indicators`() async throws {
+        let source = MemorySource(name: "mem", bars: .hourly(count: 100))
+        let controller = chart(
+            ChartController(
+                dataSource: source, symbol: "NOPE:DEMO", timeframe: .oneHour,
+                configuration: ChartConfiguration(initialIndicators: [.rsi()])))
+        await controller.start()
+        try await untilFirstLoadReported(controller)
+        #expect(controller.phase == .noData)
+
+        // Vela shows the indicators it was given once a market has bars.
+        controller.symbol = "MEM:DEMO"
+        try await until { controller.phase == .ready && controller.pendingCommands == 0 }
+        try await until { controller.indicators.all.map(\.kind) == [.rsi] }
     }
 
     @Test func `a switch to an unknown source leads to no data and leaves the chart working`() async throws {
@@ -101,11 +118,6 @@ extension VelaEngineTests {
     /// the first load.
     private func untilFirstLoadReported(_ controller: ChartController) async throws {
         try await until { !controller.panes.all.isEmpty }
-    }
-
-    /// Gives the messages the page has posted time to reach the controller.
-    private func settle() async throws {
-        try await Task.sleep(for: .milliseconds(300))
     }
 
     /// The engine's reply to `json`, handled as if the page had posted it.

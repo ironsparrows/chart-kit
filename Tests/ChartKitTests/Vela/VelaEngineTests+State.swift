@@ -192,6 +192,7 @@ extension VelaEngineTests {
         let killAgain = LoadingTrigger(webView, whenLoading: true) { terminateWebContent(of: webView) }
         terminateWebContent(of: webView)
         try await until { killAgain.hasFired && !log.failures.isEmpty }
+        // Nothing marks the end of a restart that is done reporting, so a second failure gets time to arrive.
         try await Task.sleep(for: .milliseconds(300))
         #expect(log.failures.map(\.code) == [.webContentFailed])
 
@@ -218,6 +219,7 @@ extension VelaEngineTests {
         try await until { killAgainAndStop.hasFired }
         try await engine.start(setup)
         try await until { log.readyCount == 2 }
+        // Nothing marks the end of a restart the stop cancelled, so a stray failure gets time to arrive.
         try await Task.sleep(for: .milliseconds(300))
         #expect(log.failures.isEmpty)
     }
@@ -245,6 +247,7 @@ extension VelaEngineTests {
 
         terminateWebContent(of: webView)
         try await until { stop.hasFired }
+        // Nothing marks a restart that never goes on, so one that wrongly did gets time to start the page.
         try await Task.sleep(for: .milliseconds(500))
         #expect(controller.phase == .loading)
         let started = try await webView.callAsyncJavaScript(
@@ -310,13 +313,52 @@ extension VelaEngineTests {
         source.gatesRequests = false
         source.releaseRequest()
         try await until { controller.phase == .ready && source.liveContinuation != nil }
-        // The page the reload replaced still gets its late reply and can open a live subscription under the new
-        // page's id, replacing it; the stream opened last is the one that stays.
-        try await Task.sleep(for: .milliseconds(500))
 
         source.liveContinuation?.finish(throwing: URLError(.networkConnectionLost))
         let failure = try #require(await failures.next())
         #expect((failure.error as? URLError)?.code == .networkConnectionLost)
+    }
+
+    @Test func `the page a reload replaced reaches nothing of the new start`() async throws {
+        let source = MemorySource(name: "mem", bars: .hourly(count: 300))
+        source.gatesRequests = true
+        let controller = chart(ChartController(dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour))
+        let engine = try #require(controller.engine as? VelaEngine)
+        var failures = controller.dataSourceErrors().makeAsyncIterator()
+        await controller.start()
+        try await until { source.requests.count == 1 }
+        await controller.reload()
+        try await until { source.requests.count == 2 }
+
+        // The replaced page gets the late failure, ends its load and goes on posting: the end of the load, a live
+        // subscription and `ready`.
+        source.releaseRequest(throwing: URLError(.badServerResponse))
+        try await until { engine.debugStaleMessages.contains(.ready) }
+        #expect(controller.phase == .loading)
+        #expect(source.liveSymbols.isEmpty)
+
+        source.gatesRequests = false
+        source.releaseRequest()
+        try await until { controller.phase == .ready && source.liveContinuation != nil }
+        #expect(source.liveSymbols == ["MEM:DEMO"])
+        source.liveContinuation?.finish(throwing: URLError(.networkConnectionLost))
+        let failure = try #require(await failures.next())
+        #expect((failure.error as? URLError)?.code == .networkConnectionLost)
+    }
+
+    @Test func `a data request from the page of an earlier start gets no reply and never reaches its source`() async throws {
+        let source = MemorySource(name: "mem", bars: .hourly(count: 100))
+        let controller = try await stateChart(source)
+        await controller.reload()
+        let webView = try #require(controller.engine.platformView as? WKWebView)
+
+        let reply = try await webView.callAsyncJavaScript(
+            """
+            const message = { kind: 'bars', source: 'mem', ticker: 'DEMO', timeframe: '60', limit: 7, session: 1 };
+            return await window.webkit.messageHandlers.chartkit.postMessage(JSON.stringify(message));
+            """, contentWorld: .page)
+        #expect(reply == nil)
+        #expect(!source.requests.contains { $0.range.limit == 7 })
     }
 
     @Test func `a data request whose task begins after a stop never reaches its source`() async throws {

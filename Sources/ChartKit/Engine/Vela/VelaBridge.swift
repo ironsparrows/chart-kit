@@ -46,13 +46,19 @@ enum VelaBridge {
 
     // MARK: - From the page
 
-    /// Decodes one page message. Throws `DecodingError` for an unknown kind or a malformed message.
-    static func decodeInbound(_ json: String) throws -> Inbound {
+    /// Decodes one page message and the session its page stamped on it, `nil` when it stamped none. Throws
+    /// `DecodingError` for an unknown kind or a malformed message.
+    static func decodeInbound(_ json: String) throws -> (session: Int?, inbound: Inbound) {
         let data = Data(json.utf8)
+        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        return (envelope.session, try decodeInbound(kind: envelope.kind, from: data))
+    }
+
+    /// Decodes the body of a page message of `kind`.
+    private static func decodeInbound(kind: String, from data: Data) throws -> Inbound {
         let decoder = JSONDecoder()
         func decode<Message: Decodable>(_: Message.Type) throws -> Message { try decoder.decode(Message.self, from: data) }
 
-        let kind = try decode(Envelope.self).kind
         switch kind {
         case "bars":
             let message = try decode(BarsMessage.self)
@@ -132,8 +138,8 @@ enum VelaBridge {
 
     // MARK: - To the page
 
-    /// The options `chartkit.start` builds the workspace from.
-    static func startJSON(_ setup: EngineSetup, debug: Bool) -> String {
+    /// The options `chartkit.start` builds the workspace from. The page stamps `session` on every message it posts.
+    static func startJSON(_ setup: EngineSetup, session: Int, debug: Bool) -> String {
         let configuration = setup.configuration
         let layoutMode =
             switch configuration.layoutMode {
@@ -149,7 +155,7 @@ enum VelaBridge {
                 timeframes: configuration.timeframes.map(\.velaValue), timezone: configuration.timeZone.identifier,
                 locale: configuration.locale.identifier(.bcp47),
                 sources: setup.sources.map { StartPayload.Source(name: $0.name, displayName: $0.displayName) },
-                snapshot: setup.snapshot?.document, debug: debug))
+                snapshot: setup.snapshot?.document, session: session, debug: debug))
     }
 
     /// The `chartkit.perform` payload that runs `command`.
@@ -494,6 +500,8 @@ private extension Bar {
 
 private struct Envelope: Decodable {
     let kind: String
+    /// The id of the start whose page posted the message.
+    let session: Int?
 }
 
 private struct BarsMessage: Decodable {
@@ -706,6 +714,8 @@ private struct StartPayload: Encodable {
     let sources: [Source]
     /// The document of the snapshot to restore before the first load.
     let snapshot: JSONValue?
+    /// The id of the start, which the page stamps on every message it posts.
+    let session: Int
     let debug: Bool
 }
 

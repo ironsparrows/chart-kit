@@ -33,6 +33,8 @@ final class VelaEngine: ChartEngine {
     #if DEBUG
     /// The script errors the page reported.
     private(set) var debugScriptErrors: [String] = []
+    /// The messages the engine dropped because the page of another start posted them.
+    private(set) var debugStaleMessages: [VelaBridge.Inbound] = []
     #endif
 
     private let continuation: AsyncStream<EngineEvent>.Continuation
@@ -43,8 +45,9 @@ final class VelaEngine: ChartEngine {
     /// Where the engine is in its life.
     private var lifecycle = Lifecycle.stopped
     /// Whether page messages are handled; a stopped engine drops them.
-    private var isRunning: Bool { lifecycle.isRunning }
-    /// The id of the latest start, so a start that something overtook can tell.
+    private var isRunning: Bool { lifecycle.session != nil }
+    /// The id of the latest start, so a start that something overtook can tell. The start's page stamps it on every
+    /// message as its session.
     private var latestStart = 0
     /// The markets whose history failed since the current load began: a load of one that ends without bars ends in
     /// no data.
@@ -114,7 +117,7 @@ final class VelaEngine: ChartEngine {
         do {
             try await host.load()
             try current(engine()).pageLoaded(start: id)
-            _ = try await host.call(.start, json: VelaBridge.startJSON(setup, debug: isDebug))
+            _ = try await host.call(.start, json: VelaBridge.startJSON(setup, session: id, debug: isDebug))
             try current(engine()).show(setup, start: id, restartedAt: restartedAt)
         } catch {
             throw engine()?.failStart(id, with: error) ?? error
@@ -126,8 +129,8 @@ final class VelaEngine: ChartEngine {
         return engine
     }
 
-    /// Lets start `id` handle page messages now that its page has loaded. The page posts nothing before
-    /// `chartkit.start`, so a late message from the previous page is dropped.
+    /// Lets start `id` handle page messages now that its page has loaded. Its page stamps them with `id`, so a
+    /// message from a page an earlier start loaded is dropped.
     private func pageLoaded(start id: Int) throws(ChartError) {
         guard case .starting(id, false, let restart) = lifecycle else { throw overtaken }
         lifecycle = .starting(id: id, pageLoaded: true, restart: restart)
@@ -136,7 +139,7 @@ final class VelaEngine: ChartEngine {
     /// Puts the chart that start `id` began on show.
     private func show(_ setup: EngineSetup, start id: Int, restartedAt: ContinuousClock.Instant?) throws(ChartError) {
         guard case .starting(id, true, _) = lifecycle else { throw overtaken }
-        lifecycle = .shown(ShownChart(setup: setup, restartedAt: restartedAt))
+        lifecycle = .shown(ShownChart(start: id, setup: setup, restartedAt: restartedAt))
     }
 
     private var overtaken: ChartError {
@@ -236,22 +239,35 @@ final class VelaEngine: ChartEngine {
 
     // MARK: - Page messages
 
-    /// Folds an event into `events` at once, so events keep the page's order, and replies `nil`. A data request
-    /// is answered through `reply` once its source has, without holding up the messages after it. Malformed
-    /// messages are logged and dropped.
+    /// Handles a message from the current start's page. Malformed messages, and messages from a page an earlier start
+    /// loaded, which can outlive it and keep posting, are dropped with a `nil` reply.
     private func receive(_ json: String, reply: @escaping @MainActor (String?) -> Void) {
-        guard isRunning else { return reply(nil) }
-        let message: VelaBridge.Inbound
+        guard let current = lifecycle.session else { return reply(nil) }
+        let message: (session: Int?, inbound: VelaBridge.Inbound)
         do {
             message = try VelaBridge.decodeInbound(json)
         } catch {
             logger.error("Dropped a page message: \(String(describing: error), privacy: .public)")
             return reply(nil)
         }
+        guard message.session == current else {
+            #if DEBUG
+            debugStaleMessages.append(message.inbound)
+            #endif
+            return reply(nil)
+        }
+        handle(message.inbound, in: current, reply: reply)
+    }
+
+    /// Folds an event into `events` at once, so events keep the page's order, and replies `nil`. A data request
+    /// is answered through `reply` once its source has, without holding up the messages after it.
+    private func handle(
+        _ message: VelaBridge.Inbound, in session: Int, reply: @escaping @MainActor (String?) -> Void
+    ) {
         switch message {
-        case .bars(let request): return respond(reply) { await self.barsReply(for: request) }
-        case .symbols(let name): return respond(reply) { await self.symbolsReply(from: name) }
-        case .symbolInfo(let symbol): return respond(reply) { await self.symbolInfoReply(for: symbol) }
+        case .bars(let request): return respond(reply, in: session) { await self.barsReply(for: request, in: session) }
+        case .symbols(let name): return respond(reply, in: session) { await self.symbolsReply(from: name) }
+        case .symbolInfo(let symbol): return respond(reply, in: session) { await self.symbolInfoReply(for: symbol) }
         case .subscribe(let id, let symbol, let timeframe): subscribe(id: id, symbol: symbol, timeframe: timeframe)
         case .unsubscribe(let id): liveBars.unsubscribe(id: id)
         case .loadStarted:
@@ -281,22 +297,24 @@ final class VelaEngine: ChartEngine {
         reply(nil)
     }
 
-    /// Replies to a data request from a task of its own. A task that begins after the engine stopped replies `nil`
-    /// without asking the source, so `stop` leaves no source call behind.
+    /// Replies to a data request of `session` from a task of its own. A task that begins after that session ended
+    /// replies `nil` without asking the source, so `stop` and a new start leave no source call behind.
     private func respond(
-        _ reply: @escaping @MainActor (String?) -> Void, with answer: @escaping @MainActor () async -> String
+        _ reply: @escaping @MainActor (String?) -> Void, in session: Int,
+        with answer: @escaping @MainActor () async -> String
     ) {
         Task {
-            guard isRunning else { return reply(nil) }
+            guard lifecycle.session == session else { return reply(nil) }
             reply(await answer())
         }
     }
 
-    /// Fetches history off the main actor. A thrown error goes to `events`; an unavailable timeframe does not.
-    private func barsReply(for request: BarRequest) async -> String {
+    /// Fetches history off the main actor. A thrown error goes to `events` while `session` lasts; an unavailable
+    /// timeframe does not.
+    private func barsReply(for request: BarRequest, in session: Int) async -> String {
         guard let source = source(named: request.symbol.source) else { return unknownSource(request.symbol.source) }
         let (reply, failure) = await answer { VelaBridge.encodeBars(try await source.bars(for: request)) }
-        if let failure, isRunning {
+        if let failure, lifecycle.session == session {
             reportHistoryFailure(
                 DataSourceFailure(
                     source: source.name, symbol: request.symbol, timeframe: request.timeframe, error: failure))
@@ -407,9 +425,12 @@ final class VelaEngine: ChartEngine {
     #if DEBUG
     // MARK: - Debug
 
-    /// Handles `json` as if the page had posted it.
+    /// Handles `json` as if the current start's page had posted it.
     func debugReceive(_ json: String, reply: @escaping @MainActor (String?) -> Void) {
-        receive(json, reply: reply)
+        guard let session = lifecycle.session, let message = try? VelaBridge.decodeInbound(json).inbound else {
+            return reply(nil)
+        }
+        handle(message, in: session, reply: reply)
     }
 
     /// The newest bar the chart holds, or `nil` before any has loaded.
@@ -442,13 +463,13 @@ private enum Lifecycle {
     /// death overtook, which reports the failure unless a stop or a new start cancels it first.
     case ended(restart: Task<Void, Never>?)
 
-    /// Whether page messages are handled: from the moment a start's page has loaded until the engine stops or
-    /// the web content process dies.
-    var isRunning: Bool {
+    /// The id of the start whose page messages are handled: from the moment its page has loaded until the engine
+    /// stops, starts again or the web content process dies.
+    var session: Int? {
         switch self {
-        case .starting(_, let pageLoaded, _): pageLoaded
-        case .shown: true
-        case .stopped, .ended: false
+        case .starting(let id, true, _): id
+        case .shown(let shown): shown.start
+        case .starting, .stopped, .ended: nil
         }
     }
 
@@ -487,6 +508,8 @@ private struct UnknownSource: LocalizedError {
 
 /// A chart on show.
 private struct ShownChart {
+    /// The id of the start that showed it.
+    let start: Int
     /// The setup a restart starts from, with the theme the chart was last given.
     var setup: EngineSetup
     /// When the automatic restart that showed the chart began, if one did.

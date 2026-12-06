@@ -47,9 +47,10 @@ import WebKit
         source.error = MarketDataError.timeframeUnavailable(finest: .oneDay, suggested: .oneDay)
         let controller = chart(ChartController(dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour))
         await controller.start()
-        // Vela asks again at the suggested timeframe, which the source cannot serve either.
+        // Vela asks again at the suggested timeframe, which the source cannot serve either, and reports the switch
+        // after that load ends.
         try await until { source.requests.count == 2 && controller.timeframe == .oneDay }
-        try await Task.sleep(for: .milliseconds(300))
+        try await untilPageMessagesHandled(controller)
         #expect(source.requests.map(\.timeframe) == [.oneHour, .oneDay])
         // An unavailable timeframe is no failure: Vela shows its own notice over the empty chart.
         #expect(controller.phase == .ready)
@@ -171,5 +172,15 @@ import WebKit
     func chart(_ controller: ChartController) -> ChartController {
         controller.engine.platformView.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
         return controller
+    }
+
+    /// Waits until the controller has handled every message the page posted before this call: the page posts a tap
+    /// after them, and messages arrive in the order the page posted them.
+    func untilPageMessagesHandled(_ controller: ChartController) async throws {
+        var taps = controller.taps().makeAsyncIterator()
+        let webView = try #require(controller.engine.platformView as? WKWebView)
+        _ = try await webView.callAsyncJavaScript(
+            "chartkit.post({ kind: 'tap', time: null, price: null, paneId: null })", contentWorld: .page)
+        _ = await taps.next()
     }
 }
