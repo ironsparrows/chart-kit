@@ -17,4 +17,9 @@ struct TimeframeCodingTests {
             try JSONDecoder().decode(Timeframe.self, from: Data(json.utf8))
         }
     }
+
+    @Test func `a unit encodes as its bare name`() throws {
+        let data = try JSONEncoder().encode(["u": Timeframe.Unit.minute])
+        #expect(String(decoding: data, as: UTF8.self) == #"{"u":"minute"}"#)
+    }
 }

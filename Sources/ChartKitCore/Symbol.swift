@@ -27,6 +27,7 @@ public struct Symbol: Hashable, Sendable, Codable, ExpressibleByStringLiteral, C
         self.init(parsing: value)
     }
 
+    /// `SOURCE:TICKER`, or the bare ticker when there is no source.
     public var description: String {
         source.map { "\($0):\(ticker)" } ?? ticker
     }
@@ -36,6 +37,7 @@ public struct Symbol: Hashable, Sendable, Codable, ExpressibleByStringLiteral, C
         self.init(parsing: try decoder.singleValueContainer().decode(String.self))
     }
 
+    /// Encodes as its `description` string.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.singleValueContainer()
         try container.encode(description)

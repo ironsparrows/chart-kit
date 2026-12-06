@@ -59,6 +59,7 @@ public struct Timeframe: Hashable, Sendable, Codable {
             self = unit
         }
 
+        /// Encodes as its bare `name` string.
         public func encode(to encoder: any Encoder) throws {
             var container = encoder.singleValueContainer()
             try container.encode(name)
