@@ -9,6 +9,20 @@
   let chart = null;
   // The newest bar time handed to Vela for each market, by `marketKey`.
   const newestBarTimes = new Map();
+  // The history of each market loaded since the latest market load began, by `marketKey`. Vela loads a fixed
+  // number of bars per market and never fetches older ones on its own, so the page asks it for more as the view
+  // nears the oldest bar. Each entry holds:
+  // - `bars`: the bars Vela holds: its count when the history last ended, plus each live bar opened since;
+  // - `oldest`: the time of the oldest bar;
+  // - `state`: `loading` while Vela loads the history (the market's load, or older bars), `failing` once a request
+  //   of that load failed, `more` when older bars may exist or the load failed, and `complete` once the source has
+  //   nothing older;
+  // - `edge`: the newest left edge of the view since the history last ended. Only a scroll back past it loads older
+  //   bars, so a chart that has just loaded, or failed to load more, asks for nothing until the user scrolls back.
+  const histories = new Map();
+  // The fewest older bars one load asks for: as many as Vela loads for a market. A load also asks for two visible
+  // widths at least, so the bars it adds leave the view more than one width from the oldest bar.
+  const fewestOlderBars = 500;
   // The candle look hollow candles replaced, while they are on.
   let candlesBeforeHollow = null;
   // While ChartKit sets the price style itself; Vela's own menu leaves hollow candles.
@@ -61,6 +75,13 @@
     if (time !== undefined) newestBarTimes.set(key, Math.max(time, newestBarTimes.get(key) ?? time));
   }
 
+  // A live bar that opens after the newest one adds a bar to the market's history.
+  function noteLiveBar(key, time) {
+    const history = histories.get(key);
+    if (history !== undefined && time > (newestBarTimes.get(key) ?? Infinity)) history.bars += 1;
+    noteNewestBar(key, time);
+  }
+
   // One Vela data provider per Swift source. Every request goes to Swift under the source's name.
   function makeProvider(source) {
     const name = source.name;
@@ -71,6 +92,7 @@
         capabilities: { enumerate: true, stream: true, symbolInfo: true },
       }),
       async getBars(ticker, timeframe, range) {
+        const key = marketKey(name, ticker, timeframe);
         const reply = await post({
           kind: 'bars', source: name, ticker, timeframe, from: range.from, to: range.to, limit: range.limit,
         });
@@ -78,9 +100,10 @@
           const { finest, default: suggested } = reply.unavailable;
           throw new Vela.DataUnavailableError({ reason: 'timeframe', finest, default: suggested });
         }
+        if (reply === null || reply.error !== undefined) historyRequestFailed(key);
         const bars = unwrap(reply).bars.map(expandBar);
         // Swift sends bars sorted by time.
-        noteNewestBar(marketKey(name, ticker, timeframe), bars.at(-1)?.time);
+        noteNewestBar(key, bars.at(-1)?.time);
         return bars;
       },
       async listSymbols() {
@@ -97,7 +120,7 @@
         const id = nextSubscription++;
         const key = marketKey(name, ticker, timeframe);
         subscriptions.set(id, (bar) => {
-          noteNewestBar(key, bar.time);
+          noteLiveBar(key, bar.time);
           onBar(bar);
         });
         post({ kind: 'subscribe', id, source: name, ticker, timeframe });
@@ -192,8 +215,10 @@
     };
   }
 
-  // Vela reports every pan and zoom step and every pointer move; Swift gets the latest of each per frame.
+  // Vela reports every pan and zoom step and every pointer move; Swift gets the latest of each per frame. The
+  // latest range also decides whether to load older bars, before it is posted.
   const postVisibleRange = oncePerFrame((range) => {
+    if (range != null) loadOlderBarsNear(range);
     post(range == null ? { kind: 'viewport:changed' } : { kind: 'viewport:changed', from: range.from, to: range.to });
   });
   const postCrosshair = oncePerFrame((event) => {
@@ -379,6 +404,61 @@
     post(message);
   }
 
+  // The `marketKey` of the market on show.
+  function marketOnShow() {
+    const { provider, symbol, timeframe } = chart.market;
+    return marketKey(provider, symbol.slice(symbol.indexOf(':') + 1), timeframe);
+  }
+
+  // How many bars of the market on show fit in `range`.
+  function barsIn(range) {
+    return (range.to - range.from) / Vela.timeframeToMs(chart.market.timeframe) + 1;
+  }
+
+  // The history entry of the market `key`, made as `loading` when Vela first loads its history.
+  function historyOf(key) {
+    if (!histories.has(key)) histories.set(key, { bars: 0, oldest: 0, state: 'loading', edge: -Infinity });
+    return histories.get(key);
+  }
+
+  // Vela reads a failed history request as one with nothing older, so the history load under way notes the failure.
+  function historyRequestFailed(key) {
+    const history = historyOf(key);
+    if (history.state === 'loading') history.state = 'failing';
+  }
+
+  // Follows the history of the market on show. A market's load starts it afresh; each end of its history, the
+  // market's own load or a load of older bars, says whether older bars may exist.
+  function followHistory() {
+    chart.on('load:start', () => histories.clear());
+    chart.on('history:complete', ({ reason, oldestTime, barsLoaded }) => {
+      const history = historyOf(marketOnShow());
+      history.state = reason === 'genesis' && history.state !== 'failing' ? 'complete' : 'more';
+      history.bars = barsLoaded;
+      history.oldest = oldestTime;
+      history.edge = chart.getVisibleRange()?.from ?? -Infinity;
+    });
+  }
+
+  // Asks Vela for older bars of the market on show when `range` scrolls back to within one visible width of the
+  // oldest bar. Vela keeps the view where it is and posts no load events, so Swift's phase stays as it is. Nothing is
+  // asked while history loads, once the source has nothing older, or during a replay, which a new depth would end.
+  function loadOlderBarsNear(range) {
+    const history = histories.get(marketOnShow());
+    if (history?.state !== 'more' || chart.replay.state.active) return;
+    // Vela ends a market's own load in `depth` even when its source sent fewer bars than asked, and live bars move a
+    // view that shows the whole history along, so only a scroll back asks.
+    if (range.from >= history.edge) {
+      history.edge = range.from;
+      return;
+    }
+    if (history.bars === 0 || range.from - history.oldest > range.to - range.from) return;
+    // Vela keeps the newest `bars` it is asked for, so the depth starts from what it holds, or asked for last.
+    const depth = Math.max(history.bars, chart.market.bars ?? 0);
+    history.state = 'loading';
+    chart.setMarket({ bars: depth + Math.max(fewestOlderBars, Math.ceil(2 * barsIn(range))) });
+  }
+
   // Vela parks the load of a market no registered provider serves until one registers. It ends the first load
   // itself once the providers have listed their symbols; a later load of such a market ends here, at once and
   // without bars.
@@ -488,15 +568,13 @@
     scroll({ bars }) {
       const range = chart.getVisibleRange();
       if (range === null) return;
-      const visibleBars = (range.to - range.from) / Vela.timeframeToMs(chart.market.timeframe) + 1;
-      chart.panBy(bars / visibleBars);
+      chart.panBy(bars / barsIn(range));
     },
     // Keeps the visible width and ends it at the newest bar handed to Vela.
     scrollToLatest() {
       const range = chart.getVisibleRange();
       if (range === null) return;
-      const { provider, symbol, timeframe } = chart.market;
-      const newest = newestBarTimes.get(marketKey(provider, symbol.slice(symbol.indexOf(':') + 1), timeframe));
+      const newest = newestBarTimes.get(marketOnShow());
       if (newest === undefined) return;
       chart.setVisibleRange({ from: newest - (range.to - range.from), to: newest });
     },
@@ -598,6 +676,11 @@
     return { bar: row };
   }
 
+  // The number of bars Vela holds, read from the same series.
+  function debugBarCount() {
+    return { count: chart.orchestrator.rawBars.length };
+  }
+
   // Clicks the topbar's screenshot button, as the user would.
   function debugClickScreenshot() {
     const button = document.querySelector('.vela-widget-screenshot');
@@ -644,6 +727,7 @@
       drawingsSymbol = symbolKey(chart.market.symbol);
       applyPriceStyle(options);
       forwardEvents();
+      followHistory();
       if (options.snapshot !== undefined) {
         // A saved state that cannot be restored must not keep the chart from starting, launch after launch.
         try {
@@ -657,7 +741,7 @@
       endUnservedLoads();
       if (options.debug) {
         window.chartkit.debug = { workspace, subscriptions };
-        debugOperations = { debugLastBar, debugClickScreenshot };
+        debugOperations = { debugLastBar, debugBarCount, debugClickScreenshot };
       }
       return null;
     },

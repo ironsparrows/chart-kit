@@ -474,6 +474,12 @@ final class VelaEngine: ChartEngine {
         return try VelaBridge.decodeDebugLastBar(reply ?? "")
     }
 
+    /// The number of bars the chart holds.
+    func debugBarCount() async throws -> Int {
+        let reply = try await host.call(.perform, json: VelaBridge.debugBarCountJSON())
+        return try VelaBridge.decodeDebugBarCount(reply ?? "")
+    }
+
     /// Clicks the screenshot button in the chart's topbar, as the user would.
     func debugClickScreenshotButton() async throws(ChartError) {
         _ = try await host.call(.perform, json: VelaBridge.debugClickScreenshotJSON())

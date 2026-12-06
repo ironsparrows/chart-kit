@@ -208,7 +208,7 @@ enum VelaBridge {
             guard let image = image(png: png) else { throw corrupted("The chart's screenshot is not a PNG.") }
             return .image(image)
         #if DEBUG
-        case .bar: preconditionFailure("No command runs \(Operation.Op.debugLastBar.rawValue).")
+        case .bar, .count: preconditionFailure("No command runs a debug operation.")
         #endif
         }
     }
@@ -285,6 +285,16 @@ enum VelaBridge {
     /// page runs it only after a debug start.
     static func debugClickScreenshotJSON() -> String {
         encode(Operation(.debugClickScreenshot))
+    }
+
+    /// The `debugBarCount` operation for `chartkit.perform`. The page runs it only after a debug start.
+    static func debugBarCountJSON() -> String {
+        encode(Operation(.debugBarCount))
+    }
+
+    /// The number of bars in a `debugBarCount` reply, `{"count":n}`.
+    static func decodeDebugBarCount(_ json: String) throws -> Int {
+        try JSONDecoder().decode(DebugBarCountReply.self, from: Data(json.utf8)).count
     }
 
     /// The bar in a `debugLastBar` reply, `{"bar":[time, open, high, low, close, volume?]}`, or `nil` when the
@@ -835,14 +845,14 @@ private struct Operation: Encodable {
         case setDrawingVisible, removeDrawing, removeAllDrawings, undo, redo, movePane, removePane, setPaneCollapsed
         case setPaneHeightWeight, showRange, showPreset, scroll, scrollToLatest, snapshot, restore, screenshot
         #if DEBUG
-        case debugLastBar, debugClickScreenshot
+        case debugLastBar, debugBarCount, debugClickScreenshot
         #endif
 
         /// What the page answers with.
         enum ReplyKind {
             case none, id, catalog, snapshot, image
             #if DEBUG
-            case bar
+            case bar, count
             #endif
         }
 
@@ -859,6 +869,7 @@ private struct Operation: Encodable {
                 .none
             #if DEBUG
             case .debugLastBar: .bar
+            case .debugBarCount: .count
             case .debugClickScreenshot: .none
             #endif
             }
@@ -974,6 +985,10 @@ private struct Operation: Encodable {
 #if DEBUG
 private struct DebugLastBarReply: Decodable {
     let bar: [Double]?
+}
+
+private struct DebugBarCountReply: Decodable {
+    let count: Int
 }
 #endif
 

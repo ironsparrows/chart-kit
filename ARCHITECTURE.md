@@ -145,6 +145,18 @@ A message with an unknown `kind`, malformed JSON or a missing field is logged an
 - Any other error becomes `{error}`, which Vela reads as an empty answer. Swift also reports it through `dataSourceErrors()` and records the market as failed for the load under way. A load that ends with no bars ends in `.noData` when its market failed or names a source the chart does not have, and in `.ready` otherwise: an empty answer without an error is a valid, empty chart.
 - Vela holds the load of a market no provider serves until one registers. The page ends such a load itself, with no bars, so a chart on an unknown source still reaches `ready`.
 
+### Older history
+
+Vela loads `market.bars` bars per market (500 when unset) and never fetches more on its own. The page loads older bars as the view scrolls back toward the oldest one:
+
+- It follows the market on show by `provider|ticker|timeframe`. Every `load:start`, a market's own load, starts afresh. Each `history:complete {reason, oldestTime, barsLoaded}` says what may come next: `depth` means older bars may exist, `genesis` means the source has nothing older, and `aborted` means the load failed.
+- Vela reads a failed provider request as an empty answer, so a source error ends a load in `genesis`. The page therefore notes an `{error}` reply itself and treats that end as a failure.
+- On each visible range, at most once per frame and before it posts `viewport:changed`, the page checks three things: that older bars may exist, that the left edge has moved back past the newest left edge seen since the history last ended, and that it is within one visible width of the oldest bar. When all three hold, it calls `chart.setMarket({bars})`. The new depth is the bars Vela holds (counting live bars opened since) plus the larger of 500 bars and two visible widths, so the view is left well clear of the new oldest bar.
+- The scroll back matters because ChartKit's providers have no progressive loader. Vela then ends a market's own load in `depth` even when the source sent fewer bars than asked (at depths up to 5000), so a short history in view would otherwise ask for more by itself as soon as it loads. It also keeps live bars, which move a view of the whole history along, from asking.
+- Vela loads the older chunks in place. It asks the provider for `{to: oldest, limit}`, keeps the view, and posts no `load:start`, `load:end` or `market:changed`, so the phase and its overlay stay put. It does stop and reopen the live subscription.
+- After `genesis`, that market is not asked again until its next load. After a failure, only a later scroll back retries, so a failing source never loops. A failed request still reports through `dataSourceErrors()`, and it cannot end in `.noData`, since no `load:end` follows.
+- Vela keeps the deepened `market.bars` across switches, so the next market's first load asks for that depth too. Snapshots never record it: `workspace.getState()` saves a chart's `bars` only from Vela's own Bars setting. A restart or a `reload()` therefore loads the usual depth.
+
 ### Snapshots
 
 For the Vela engine, `ChartSnapshot.document` is `{workspace, drawingsBySymbol, theme, candlesBeforeHollow?}`:
@@ -192,13 +204,21 @@ The bridge depends on these parts of Vela:
 - **Data:** `chart.data.registerProvider(name, provider)`, with the first load waiting until a provider that serves the symbol registers; `chart.data.resolve(symbol)` returning `null` for a market no provider serves; the provider shape `info()`, `getBars(ticker, timeframe, {from, to, limit})`, `listSymbols()`, `getSymbolInfo(ticker)`, `resolveSymbolIcon(symbol)` and `subscribe(ticker, timeframe, onBar)` returning an unsubscribe function; `Vela.DataUnavailableError`; other provider errors read as empty answers.
 - **Market and readiness:** `chart.market`, `chart.setMarket({symbol, timeframe, force})`, whose promise does not settle for a market no provider serves, and `chart.ready()`, which resolves when a restored market supersedes the waiting first load and never for a first load no provider serves.
 - **Load events:** `load:start`, fired inside the workspace constructor before any listener can attach, and `load:end` with `{symbol, timeframe, bars}`, including the 0-bar end of an unresolved first load.
+- **Older history:**
+  - `chart.setMarket({bars})` with only `bars` changed deepens the loaded market in place, through `extendDepth` and `backfillHistory`. It pages `getBars` with `{to: oldest, limit}` and keeps the view. It posts no `load:start`, `load:end` or `market:changed`. A depth below the bars held trims the oldest bars.
+  - `chart.market.bars`.
+  - `history:complete` with `{reason: 'depth' | 'genesis' | 'aborted', oldestTime, barsLoaded}`, fired at the end of each load and each deepening.
+  - A provider error read as an empty chunk, which ends the load in `genesis`.
+  - For a provider without `getBarsProgressive`, a market's own load at depths up to 5000 ends in `depth` whatever the count.
+  - `chart.replay.state.active`.
+  - `workspace.getState()` leaving `chart.market.bars` out.
 - **Other events:** `market:changed`, `priceStyle:change` with `{from, to}`, `viewport:changed`, `indicator:added`, `indicator:removed`, `indicator:inputs`, `indicator:moved`, `indicator:visibility`, `pane:changed`, `pane:moved`, `drawing:created`, `drawing:edited`, `drawing:removed`, `drawing:replaced` with `cause`, `drawing:history`, `drawing:groups` and `drawing:tool`.
 - **Renderer:** `chart.renderer.onCrosshairMove`, `onClick`, `set('priceStyle', …)`, `get('priceStyle')`, `getConfig().candles` with `bodyVisible` and `borderVisible`, and `applyConfig({candles})`. The `attribution` feature must stay on by default.
 - **Viewport:** `chart.getVisibleRange()`, `setVisibleRange({from, to})`, `setVisibleRangePreset(preset)`, `panBy(fraction)` and `Vela.timeframeToMs`.
 - **Indicators and panes:** `chart.availableNativeIndicators()` with `supported`, `Vela.getNativeIndicator(type, chart.i18n).inputsSchema()`, `chart.addNativeIndicator(type, {inputs})`, `chart.indicators()` handles with `nativeType`, `inputs`, `inputValues()`, `setInputs`, `setVisible` and `remove`, and `chart.panes` with `list()`, `moveIndicator`, `move`, `remove`, `collapse` and `setHeightWeight`.
 - **Drawings:** `chart.drawings` with `setClearOnSymbolChange`, `toJSON()`, `fromJSON()` clearing the undo history, `all()`, `add`, `update`, `lock`, `show`, `remove`, `clear`, `undo`, `redo`, `setTool` and `getTool`, and `Vela.getDrawingType(tool)`.
 - **The page:** the bundle runs under the page's Content-Security-Policy, with no network, workers, wasm or fonts, and the attribution link still points to `velacharts.dev`.
-- **Debug only:** `chart.orchestrator.rawBars` and the `.vela-widget-screenshot` button class, which the engine tests use.
+- **Debug only:** `chart.orchestrator.rawBars`, `chart.historyComplete()`, `chart.data.providerInstance(name)` returning the registered provider object, and the `.vela-widget-screenshot` button class, which the engine tests use.
 
 ## Tests
 
