@@ -26,6 +26,8 @@ enum VelaBridge {
         case marketChanged(Symbol, Timeframe)
         /// The user picked another series style in the chart.
         case seriesStyleChanged(SeriesStyle)
+        /// The visible time span moved; `nil` when nothing is shown.
+        case visibleRangeChanged(DateInterval?)
         /// The crosshair moved; `nil` when it left the plot.
         case crosshair(Crosshair?)
         case tap(ChartTap)
@@ -75,6 +77,11 @@ enum VelaBridge {
             let style = try decode(PriceStyleMessage.self).to
             guard let seriesStyle = SeriesStyle(velaValue: style) else { throw corrupted("Unknown price style \(style).") }
             return .seriesStyleChanged(seriesStyle)
+        case "viewport:changed":
+            let message = try decode(ViewportMessage.self)
+            guard let from = message.from, let to = message.to else { return .visibleRangeChanged(nil) }
+            guard from <= to else { throw corrupted("The visible range ends before it starts.") }
+            return .visibleRangeChanged(DateInterval(start: date(from), end: date(to)))
         case "crosshair":
             let message = try decode(CrosshairMessage.self)
             guard let time = message.time, let price = message.price else { return .crosshair(nil) }
@@ -127,17 +134,13 @@ enum VelaBridge {
     /// Bars come out sorted by time with the last bar kept for each open time. A bar with a non-finite field
     /// is dropped, and a missing volume leaves its row at five numbers.
     nonisolated static func encodeBars(_ bars: [Bar]) -> String {
-        var latest: [Date: Bar] = [:]
-        for bar in bars where bar.isFinite { latest[bar.time] = bar }
-        var json = #"{"bars":["#
-        for (index, bar) in latest.values.sorted(by: { $0.time < $1.time }).enumerated() {
-            if index > 0 { json += "," }
-            json += "[\(number(bar.time.timeIntervalSince1970 * 1000)),\(number(bar.open)),\(number(bar.high)),"
-            json += "\(number(bar.low)),\(number(bar.close))"
-            if let volume = bar.volume { json += ",\(number(volume))" }
-            json += "]"
-        }
-        return json + "]}"
+        #"{"bars":"# + rows(bars) + "}"
+    }
+
+    /// The payload of `chartkit.push`: `[{"id":n,"bars":[…]}, …]`, one entry per live subscription, with
+    /// each entry's bars cleaned as `encodeBars` does.
+    nonisolated static func pushJSON(_ batches: [(id: Int, bars: [Bar])]) -> String {
+        "[" + batches.map { #"{"id":\#($0.id),"bars":"# + rows($0.bars) + "}" }.joined(separator: ",") + "]"
     }
 
     /// The reply that tells Vela a timeframe is never served, with the source's finest and suggested ones.
@@ -176,6 +179,18 @@ enum VelaBridge {
     nonisolated static func timeframe(_ value: String) -> Timeframe? { Timeframe(velaValue: value) }
 
     // MARK: - Conversions
+
+    /// `bars` as an array of rows, sorted, one per open time and without non-finite values.
+    private nonisolated static func rows(_ bars: [Bar]) -> String {
+        var latest: [Date: Bar] = [:]
+        for bar in bars where bar.isFinite { latest[bar.time] = bar }
+        let rows = latest.values.sorted { $0.time < $1.time }.map { bar in
+            let volume = bar.volume.map { ",\(number($0))" } ?? ""
+            return "[\(number(bar.time.timeIntervalSince1970 * 1000)),\(number(bar.open)),\(number(bar.high)),"
+                + "\(number(bar.low)),\(number(bar.close))\(volume)]"
+        }
+        return "[" + rows.joined(separator: ",") + "]"
+    }
 
     private nonisolated static func encode(_ value: some Encodable) -> String {
         let encoder = JSONEncoder()
@@ -307,6 +322,11 @@ private nonisolated struct MarketChangedMessage: Decodable {
 
 private nonisolated struct PriceStyleMessage: Decodable {
     let to: String
+}
+
+private nonisolated struct ViewportMessage: Decodable {
+    let from: Double?
+    let to: Double?
 }
 
 private nonisolated struct CrosshairMessage: Decodable {

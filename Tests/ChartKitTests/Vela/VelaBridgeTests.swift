@@ -25,6 +25,16 @@ struct VelaBridgeTests {
         #expect(json == #"{"bars":[[1733443200500,0.1,2.5,1e-07,1]]}"#)
     }
 
+    @Test func `live bars are pushed as one batch per subscription`() {
+        let t0 = Date(timeIntervalSince1970: 0), t1 = Date(timeIntervalSince1970: 60)
+        let json = VelaBridge.pushJSON([
+            (id: 1, bars: [Bar(time: t1, open: 2, high: 2, low: 2, close: 2), Bar(time: t1, open: 3, high: 3, low: 3, close: 3, volume: 4)]),
+            (id: 7, bars: [Bar(time: t0, open: 1, high: 1, low: 1, close: 1, volume: 1)]),
+        ])
+        #expect(json == #"[{"id":1,"bars":[[60000,3,3,3,3,4]]},{"id":7,"bars":[[0,1,1,1,1,1]]}]"#)
+        #expect(VelaBridge.pushJSON([]) == "[]")
+    }
+
     @Test func `a bars request decodes`() throws {
         let inbound = try VelaBridge.decodeInbound(
             #"{"kind":"bars","source":"BINANCE","ticker":"BTCUSDT","timeframe":"60","limit":500}"#)
@@ -52,6 +62,11 @@ struct VelaBridgeTests {
         (#"{"kind":"market:changed","symbol":"mem:DEMO","timeframe":"240"}"#, .marketChanged("MEM:DEMO", .fourHours)),
         (#"{"kind":"priceStyle:change","from":"candles","to":"heikinashi"}"#, .seriesStyleChanged(.heikinAshi)),
         (#"{"kind":"jsError","message":"boom"}"#, .scriptError("boom")),
+        (
+            #"{"kind":"viewport:changed","from":0,"to":7200000}"#,
+            .visibleRangeChanged(DateInterval(start: Date(timeIntervalSince1970: 0), end: Date(timeIntervalSince1970: 7_200)))
+        ),
+        (#"{"kind":"viewport:changed"}"#, .visibleRangeChanged(nil)),
     ])
     func `each page message decodes`(json: String, expected: VelaBridge.Inbound) throws {
         #expect(try VelaBridge.decodeInbound(json) == expected)
@@ -83,6 +98,7 @@ struct VelaBridgeTests {
         #"{"kind":"bars","source":"X","ticker":"Y","timeframe":"7Q"}"#,
         #"{"kind":"market:changed","symbol":"X","timeframe":"0"}"#,
         #"{"kind":"priceStyle:change","from":"candles","to":"renko"}"#,
+        #"{"kind":"viewport:changed","from":7200000,"to":0}"#,
     ])
     func `a malformed message is rejected`(json: String) {
         #expect(throws: (any Error).self) { try VelaBridge.decodeInbound(json) }

@@ -78,13 +78,17 @@ final class WebViewHost: NSObject {
     }
 
     /// Runs `chartkit.<function>(json)` in the page and returns its string result.
+    ///
+    /// Throws `ChartError.Code.engine` carrying the page's exception message when the function throws or rejects.
     func call(_ function: Function, json: String) async throws(ChartError) -> String? {
         do {
             let result = try await webView.callAsyncJavaScript(
                 function.source, arguments: ["payload": json], in: nil, contentWorld: .page)
             return result as? String
         } catch {
-            throw ChartError(code: .engine, message: error.localizedDescription)
+            // WebKit reports the exception text under this key and has no public constant for it.
+            let exception = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String
+            throw ChartError(code: .engine, message: exception ?? error.localizedDescription)
         }
     }
 

@@ -77,7 +77,29 @@
       });
     });
     chart.renderer.onClick((event) => post({ kind: 'tap', time: event.time, price: event.price, paneId: event.paneId }));
-    chart.ready().then(() => post({ kind: 'ready' }));
+    chart.on('viewport:changed', postVisibleRange);
+    chart.ready().then(() => {
+      post({ kind: 'ready' });
+      postVisibleRange(chart.getVisibleRange());
+    });
+  }
+
+  // Vela reports every pan and zoom step; Swift gets at most one range per frame, the latest. A hidden page
+  // runs no animation frames, so a timer flushes the range there instead.
+  let latestRange = null;
+  let rangeFlush = null;
+  function postVisibleRange(range) {
+    latestRange = range;
+    if (rangeFlush !== null) return;
+    const frame = requestAnimationFrame(() => flushVisibleRange());
+    const timer = setTimeout(() => flushVisibleRange(), 100);
+    rangeFlush = () => { cancelAnimationFrame(frame); clearTimeout(timer); };
+  }
+  function flushVisibleRange() {
+    rangeFlush();
+    rangeFlush = null;
+    const range = latestRange;
+    post(range == null ? { kind: 'viewport:changed' } : { kind: 'viewport:changed', from: range.from, to: range.to });
   }
 
   window.chartkit = {
@@ -111,7 +133,7 @@
       });
       chart = workspace.chart;
       forwardEvents();
-      if (options.debug) window.chartkit.workspace = workspace;
+      if (options.debug) window.chartkit.debug = { workspace, subscriptions };
       return null;
     },
 
@@ -127,11 +149,12 @@
       }
     },
 
-    // Delivers live bars to the subscription they belong to.
+    // Delivers each batch of live bars to the subscription it belongs to. Batches for a closed subscription are dropped.
     push(payload) {
-      const { id, bars } = JSON.parse(payload);
-      const onBar = subscriptions.get(id);
-      if (onBar !== undefined) for (const bar of bars) onBar(expandBar(bar));
+      for (const { id, bars } of JSON.parse(payload)) {
+        const onBar = subscriptions.get(id);
+        if (onBar !== undefined) for (const bar of bars) onBar(expandBar(bar));
+      }
       return null;
     },
   };

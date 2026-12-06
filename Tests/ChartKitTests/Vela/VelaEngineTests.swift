@@ -102,6 +102,41 @@ import WebKit
         #expect(VelaEngine.version == "0.11.1")
     }
 
+    @Test func `the visible range reaches the controller`() async throws {
+        let bars = [Bar].hourly(count: 200)
+        let source = MemorySource(name: "mem", bars: bars)
+        let controller = chart(ChartController(dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour))
+        await controller.start()
+        try await until { controller.phase == .ready }
+        try await until { controller.visibleRange != nil }
+        let range = try #require(controller.visibleRange)
+        #expect(range.duration > 0)
+        #expect(range.intersects(DateInterval(start: bars[0].time, end: bars[199].time)))
+    }
+
+    @Test func `pushed live bars reach the chart`() async throws {
+        let source = MemorySource(name: "mem", bars: .hourly(count: 200))
+        let controller = chart(ChartController(dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour))
+        await controller.start()
+        try await until { controller.phase == .ready }
+        let engine = try #require(controller.engine as? VelaEngine)
+        let webView = try #require(engine.platformView as? WKWebView)
+        var id: Int?
+        while id == nil {
+            id = try await webView.callAsyncJavaScript(
+                "return [...chartkit.debug.subscriptions.keys()][0] ?? null", contentWorld: .page) as? Int
+            if id == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        _ = try await webView.callAsyncJavaScript(
+            "chartkit.debug.workspace.chart.on('bar', (bar) => { window.lastBar = bar })", contentWorld: .page)
+
+        let forming = [Bar].hourly(count: 1)[0].time
+        try await engine.push([(id: try #require(id), bars: [Bar(time: forming, open: 1, high: 500, low: 1, close: 499, volume: 9)])])
+
+        let close = try await webView.callAsyncJavaScript("return window.lastBar?.close ?? null", contentWorld: .page)
+        #expect(close as? Double == 499)
+    }
+
     @Test func `releasing the controller releases the engine and its web view`() async throws {
         weak var engine: (any ChartEngine)?
         weak var webView: PlatformView?

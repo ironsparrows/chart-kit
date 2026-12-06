@@ -78,6 +78,11 @@ final class VelaEngine: ChartEngine {
         }
     }
 
+    /// Sends batches of live bars to the page, each to the subscription with its `id`.
+    func push(_ batches: [(id: Int, bars: [Bar])]) async throws(ChartError) {
+        _ = try await host.call(.push, json: VelaBridge.pushJSON(batches))
+    }
+
     // MARK: - Page messages
 
     /// Answers a data request with its reply, or folds an event into `events`. Malformed messages are logged
@@ -101,6 +106,7 @@ final class VelaEngine: ChartEngine {
         case .ready: continuation.yield(.ready)
         case .marketChanged(let symbol, let timeframe): continuation.yield(.marketChanged(symbol, timeframe))
         case .seriesStyleChanged(let style): continuation.yield(.seriesStyleChanged(style))
+        case .visibleRangeChanged(let range): continuation.yield(.visibleRangeChanged(range))
         case .crosshair(let crosshair): continuation.yield(.crosshair(crosshair))
         case .tap(let tap): continuation.yield(.tap(tap))
         case .scriptError(let text): logger.error("Chart script error: \(text, privacy: .public)")

@@ -67,6 +67,23 @@ struct WebViewHostTests {
         await #expect(throws: ChartError.self) { try await host.call(.push, json: "{}") }
     }
 
+    @Test(arguments: [
+        "window.chartkit.perform = () => { throw new Error('no such op') }",
+        "window.chartkit.perform = async () => { throw new Error('no such op') }",
+    ])
+    func `a throwing page function fails with its message`(definition: String) async throws {
+        let host = Probe().makeHost()
+        defer { host.teardown() }
+        try await host.load()
+        _ = try await host.webView.callAsyncJavaScript(definition, contentWorld: .page)
+
+        await #expect {
+            try await host.call(.perform, json: "{}")
+        } throws: { error in
+            (error as? ChartError).map { $0.code == .engine && $0.message.contains("no such op") } ?? false
+        }
+    }
+
     @Test(arguments: ["https://evil.example/", "file:///etc/hosts", "about:blank"])
     func `a script navigation away from the bundle is cancelled`(target: String) async throws {
         let probe = Probe()
