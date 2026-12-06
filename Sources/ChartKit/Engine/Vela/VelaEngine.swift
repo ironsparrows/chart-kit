@@ -5,7 +5,8 @@ import WebKit
 /// Runs Vela in a locked-down web view and answers its data requests from the app's sources.
 ///
 /// One web view serves the engine's whole life: `stop` and a later `start` reload the page in it. When the system
-/// kills the web content process, the engine reloads the page and restores the last state the chart reported.
+/// kills the web content process, the engine reloads the page and restores the last state the chart reported,
+/// unless it already did so less than `restartSpacing` before.
 @MainActor
 final class VelaEngine: ChartEngine {
     nonisolated static let name = "vela"
@@ -25,21 +26,29 @@ final class VelaEngine: ChartEngine {
     /// The chart's state as the page last reported it, which a restart after the web content process dies
     /// restores.
     private(set) var lastState: ChartSnapshot?
+    /// How long after an automatic restart a death of the web content process fails the chart instead of
+    /// restarting it again, so a page that keeps crashing is not reloaded forever: 30 seconds. `ChartController`'s
+    /// `reload()` recovers a chart that failed this way.
+    var restartSpacing: Duration = .seconds(30)
+    #if DEBUG
+    /// The script errors the page reported.
+    private(set) var debugScriptErrors: [String] = []
+    #endif
 
     private let continuation: AsyncStream<EngineEvent>.Continuation
     private let host: WebViewHost
     private let logger = Logger(subsystem: "ChartKit", category: "vela")
     private var sources: [any MarketDataSource] = []
     private var openURL: (@MainActor @Sendable (URL) -> Void)?
+    /// Where the engine is in its life.
+    private var lifecycle = Lifecycle.stopped
     /// Whether page messages are handled; a stopped engine drops them.
-    private var isRunning = false
+    private var isRunning: Bool { lifecycle.isRunning }
+    /// The id of the latest start, so a start that something overtook can tell.
+    private var latestStart = 0
     /// Source calls answering page requests, cancelled when the engine stops.
     private var sourceCalls: [Int: Task<(reply: String, failure: (any Error)?), Never>] = [:]
     private var nextSourceCall = 0
-    /// The setup of the chart on show, with the theme it was last given; `nil` until a start finishes.
-    private var shownSetup: EngineSetup?
-    /// The restart after the web content process died, while it runs.
-    private var restart: Task<Void, Never>?
 
     init() {
         (events, continuation) = AsyncStream.makeStream()
@@ -56,6 +65,7 @@ final class VelaEngine: ChartEngine {
     }
 
     isolated deinit {
+        lifecycle.restart?.cancel()
         host.teardown()
         continuation.finish()
     }
@@ -67,28 +77,19 @@ final class VelaEngine: ChartEngine {
         openURL = setup.configuration.openURL
         var setup = setup
         setup.symbol = routed(setup.symbol)
-        shownSetup = nil
         lastState = setup.snapshot
-        do {
-            try await host.load()
-            // The page posts nothing before `chartkit.start`, so a late message from the previous page is dropped.
-            isRunning = true
-            _ = try await host.call(.start, json: VelaBridge.startJSON(setup, debug: Self.isDebug))
-            // A stop while the page started leaves nothing on show to restart.
-            if isRunning { shownSetup = setup }
-        } catch {
-            isRunning = false
-            throw error
-        }
+        lifecycle.restart?.cancel()
+        latestStart += 1
+        let id = latestStart
+        lifecycle = .starting(id: id, pageLoaded: false, restart: nil)
+        try await Self.launch(setup, start: id, restartedAt: nil, host: host) { [weak self] in self }
     }
 
     func stop() {
-        isRunning = false
-        shownSetup = nil
-        restart?.cancel()
-        restart = nil
+        lifecycle.restart?.cancel()
+        lifecycle = .stopped
         cancelSourceWork()
-        host.webView.stopLoading()
+        host.cancelLoad()
     }
 
     /// Ends the live streams and the source calls in flight.
@@ -98,38 +99,117 @@ final class VelaEngine: ChartEngine {
         sourceCalls = [:]
     }
 
-    /// Reloads the page and restores the chart's last state, when the web content process died while the chart was
-    /// on show. Reports `.loading`, then the restored chart's own events, or `.failed` when the restart fails. A
-    /// process that dies while the chart starts fails that start instead.
-    private func webContentTerminated() {
-        isRunning = false
-        cancelSourceWork()
-        guard var setup = shownSetup else {
-            continuation.yield(.failed(ChartError(code: .webContentFailed, message: "The chart's web content process ended.")))
-            return
+    /// Loads the page and starts the chart with `setup` as start `id`. Holds the engine only between steps, so
+    /// releasing it during a restart frees it.
+    ///
+    /// Throws when the start fails, or when a stop, a later start or the end of the web content process overtook
+    /// it; the end of the web content process throws `ChartError.Code.webContentFailed`.
+    private static func launch(
+        _ setup: EngineSetup, start id: Int, restartedAt: ContinuousClock.Instant?, host: WebViewHost,
+        engine: () -> VelaEngine?
+    ) async throws(ChartError) {
+        do {
+            try await host.load()
+            try current(engine()).pageLoaded(start: id)
+            _ = try await host.call(.start, json: VelaBridge.startJSON(setup, debug: isDebug))
+            try current(engine()).show(setup, start: id, restartedAt: restartedAt)
+        } catch {
+            throw engine()?.failStart(id, with: error) ?? error
         }
+    }
+
+    private static func current(_ engine: VelaEngine?) throws(ChartError) -> VelaEngine {
+        guard let engine else { throw ChartError(code: .notStarted, message: "The chart was released.") }
+        return engine
+    }
+
+    /// Lets start `id` handle page messages now that its page has loaded. The page posts nothing before
+    /// `chartkit.start`, so a late message from the previous page is dropped.
+    private func pageLoaded(start id: Int) throws(ChartError) {
+        guard case .starting(id, false, let restart) = lifecycle else { throw overtaken }
+        lifecycle = .starting(id: id, pageLoaded: true, restart: restart)
+    }
+
+    /// Puts the chart that start `id` began on show.
+    private func show(_ setup: EngineSetup, start id: Int, restartedAt: ContinuousClock.Instant?) throws(ChartError) {
+        guard case .starting(id, true, _) = lifecycle else { throw overtaken }
+        lifecycle = .shown(ShownChart(setup: setup, restartedAt: restartedAt))
+    }
+
+    private var overtaken: ChartError {
+        ChartError(code: .notStarted, message: "The chart stopped or started again before it was shown.")
+    }
+
+    /// Ends start `id`, which failed with `error`, and returns the failure to report: the end of the web content
+    /// process when that overtook the start, else `error`.
+    private func failStart(_ id: Int, with error: ChartError) -> ChartError {
+        switch lifecycle {
+        case .starting(id, _, _):
+            lifecycle = .stopped
+            return error
+        case .ended:
+            return ChartError(code: .webContentFailed, message: "The chart's web content process ended.")
+        case .stopped, .starting, .shown:
+            return error
+        }
+    }
+
+    /// Restarts the chart on show, unless it was itself restarted less than `restartSpacing` ago; then the chart
+    /// fails. A death while the chart starts fails that start, which a restart reports.
+    private func webContentTerminated() {
+        cancelSourceWork()
+        switch lifecycle {
+        case .stopped, .ended:
+            return
+        case .starting:
+            lifecycle = .ended
+        case .shown(let shown):
+            if let restartedAt = shown.restartedAt, ContinuousClock.now - restartedAt < restartSpacing {
+                lifecycle = .ended
+                continuation.yield(
+                    .failed(
+                        ChartError(
+                            code: .webContentFailed,
+                            message: "The chart's web content process ended again soon after a restart.")))
+            } else {
+                restart(shown.setup)
+            }
+        }
+    }
+
+    /// Reloads the page and restores the chart's last state. Reports `.loading`, then the restored chart's own
+    /// events, or one `.failed` when the restart fails.
+    private func restart(_ setup: EngineSetup) {
+        var setup = setup
         setup.snapshot = lastState
+        latestStart += 1
+        let id = latestStart
+        let restartedAt = ContinuousClock.now
+        let engine = { [weak self] in self }
         continuation.yield(.loading)
-        restart = Task { [weak self] in
+        let task = Task { [host, continuation] in
             do throws(ChartError) {
-                try await self?.start(setup)
+                try await Self.launch(setup, start: id, restartedAt: restartedAt, host: host, engine: engine)
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.continuation.yield(.failed(error))
+                continuation.yield(.failed(error))
             }
-            if !Task.isCancelled { self?.restart = nil }
         }
+        lifecycle = .starting(id: id, pageLoaded: false, restart: task)
     }
 
     // MARK: - While it runs
 
     /// Runs `command` once a restart in progress has finished, so it reaches the restored chart. Throws
-    /// `ChartError.Code.notStarted` while the chart is not running.
+    /// `ChartError.Code.notStarted` while no chart is on show.
     func perform(_ command: EngineCommand) async throws(ChartError) -> EngineReply {
-        await restart?.value
-        guard isRunning else { throw ChartError(code: .notStarted, message: "The chart is not running.") }
+        while let restart = lifecycle.restart { await restart.value }
+        guard case .shown = lifecycle else { throw ChartError(code: .notStarted, message: "The chart is not on show.") }
         let reply = try await host.call(.perform, json: VelaBridge.performJSON(routed(command)))
-        if case .setTheme(let theme) = command { shownSetup?.theme = theme }
+        if case .setTheme(let theme) = command, case .shown(var shown) = lifecycle {
+            shown.setup.theme = theme
+            lifecycle = .shown(shown)
+        }
         do {
             return try VelaBridge.decodeReply(reply, to: command)
         } catch {
@@ -183,7 +263,11 @@ final class VelaEngine: ChartEngine {
         case .drawingsChanged(let list): continuation.yield(.drawingsChanged(list))
         case .panesChanged(let list): continuation.yield(.panesChanged(list))
         case .drawingToolChanged(let tool): continuation.yield(.drawingToolChanged(tool))
-        case .scriptError(let text): logger.error("Chart script error: \(text, privacy: .public)")
+        case .scriptError(let text):
+            logger.error("Chart script error: \(text, privacy: .public)")
+            #if DEBUG
+            debugScriptErrors.append(text)
+            #endif
         case .stateChanged(let snapshot):
             lastState = snapshot
             continuation.yield(.stateChanged)
@@ -317,4 +401,41 @@ final class VelaEngine: ChartEngine {
         false
         #endif
     }
+}
+
+// MARK: - Lifecycle
+
+/// Where a `VelaEngine` is in its life.
+private enum Lifecycle {
+    /// Not started, stopped, or failed to start.
+    case stopped
+    /// Start `id` loads the page or, once `pageLoaded`, runs `chartkit.start`. `restart` is the task of an automatic
+    /// restart, which commands wait for.
+    case starting(id: Int, pageLoaded: Bool, restart: Task<Void, Never>?)
+    case shown(ShownChart)
+    /// The web content process died and no restart followed.
+    case ended
+
+    /// Whether page messages are handled: from the moment a start's page has loaded until the engine stops or
+    /// the web content process dies.
+    var isRunning: Bool {
+        switch self {
+        case .starting(_, let pageLoaded, _): pageLoaded
+        case .shown: true
+        case .stopped, .ended: false
+        }
+    }
+
+    /// The automatic restart under way, if any.
+    var restart: Task<Void, Never>? {
+        if case .starting(_, _, let restart) = self { restart } else { nil }
+    }
+}
+
+/// A chart on show.
+private struct ShownChart {
+    /// The setup a restart starts from, with the theme the chart was last given.
+    var setup: EngineSetup
+    /// When the automatic restart that showed the chart began, if one did.
+    let restartedAt: ContinuousClock.Instant?
 }

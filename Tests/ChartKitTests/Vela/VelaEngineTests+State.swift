@@ -66,12 +66,7 @@ extension VelaEngineTests {
         source.gatesRequests = true
         let engine = VelaEngine()
         engine.platformView.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
-        let readiness = Readiness()
-        let events = engine.events
-        let watcher = Task {
-            for await event in events { if case .ready = event { readiness.isReady = true } }
-        }
-        defer { watcher.cancel() }
+        let log = EventLog(engine.events)
 
         try await engine.start(
             EngineSetup(
@@ -79,11 +74,11 @@ extension VelaEngineTests {
                 theme: .builtIn("light"), configuration: .init(), snapshot: snapshot))
         try await until { source.requests.count == 1 }
         #expect(source.requests.first?.symbol == "MEM:B")
-        #expect(!readiness.isReady)
+        #expect(log.readyCount == 0)
 
         source.gatesRequests = false
         source.releaseRequest()
-        try await until { readiness.isReady }
+        try await until { log.readyCount == 1 }
     }
 
     @Test func `a restored chart shows the saved series style`() async throws {
@@ -169,17 +164,112 @@ extension VelaEngineTests {
         try await until(timeout: .seconds(5)) { source.cancelledRequests == 1 }
     }
 
-    @Test func `a restart that fails leaves the chart failed until it reloads`() async throws {
-        let controller = try await stateChart(MemorySource(name: "mem", bars: .hourly(count: 300)))
+    @Test func `a web content process that dies while the chart first loads fails the start until it reloads`() async throws {
+        let controller = chart(
+            ChartController(dataSource: MemorySource(name: "mem", bars: .hourly(count: 300)), symbol: "MEM:DEMO", timeframe: .oneHour))
         let webView = try #require(controller.engine.platformView as? WKWebView)
+        let kill = LoadingTrigger(webView, whenLoading: true) { terminateWebContent(of: webView) }
 
-        terminateWebContent(of: webView)
-        try await until { webView.isLoading }
-        terminateWebContent(of: webView)
-        try await until { controller.phase.webContentFailure != nil }
+        await controller.start()
+        #expect(kill.hasFired)
+        #expect(controller.phase.webContentFailure != nil)
 
         await controller.reload()
         try await until { controller.phase == .ready }
+    }
+
+    @Test func `a web content process that dies during a restart fails the chart once`() async throws {
+        let engine = VelaEngine()
+        engine.platformView.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let webView = try #require(engine.platformView as? WKWebView)
+        let log = EventLog(engine.events)
+        let setup = EngineSetup(
+            sources: [MemorySource(name: "mem", bars: .hourly(count: 300))], symbol: "MEM:DEMO", timeframe: .oneHour,
+            seriesStyle: .candles, theme: .builtIn("light"), configuration: .init(), snapshot: nil)
+        try await engine.start(setup)
+        try await until { log.readyCount == 1 }
+
+        let killAgain = LoadingTrigger(webView, whenLoading: true) { terminateWebContent(of: webView) }
+        terminateWebContent(of: webView)
+        try await until { killAgain.hasFired && !log.failures.isEmpty }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(log.failures.map(\.code) == [.webContentFailed])
+
+        try await engine.start(setup)
+        try await until { log.readyCount == 2 }
+    }
+
+    @Test func `a web content process that dies again soon after a restart fails the chart until it reloads`() async throws {
+        let controller = try await stateChart(MemorySource(name: "mem", bars: .hourly(count: 300)))
+        let webView = try #require(controller.engine.platformView as? WKWebView)
+        terminateWebContent(of: webView)
+        try await until { controller.phase == .loading }
+        try await until { controller.phase == .ready }
+
+        terminateWebContent(of: webView)
+        try await until(timeout: .seconds(5)) { controller.phase.webContentFailure != nil }
+
+        await controller.reload()
+        try await until { controller.phase == .ready }
+    }
+
+    @Test func `a stop while a restart loads the page leaves the engine stopped`() async throws {
+        let controller = try await stateChart(MemorySource(name: "mem", bars: .hourly(count: 300)))
+        let engine = try #require(controller.engine as? VelaEngine)
+        let webView = try #require(engine.platformView as? WKWebView)
+        // Stops the engine as the restart's page finishes loading, before the restart goes on.
+        let stop = LoadingTrigger(webView, whenLoading: false) { engine.stop() }
+
+        terminateWebContent(of: webView)
+        try await until { stop.hasFired }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(controller.phase == .loading)
+        let started = try await webView.callAsyncJavaScript(
+            "return window.chartkit?.debug !== undefined", contentWorld: .page)
+        #expect(started as? Bool == false)
+    }
+
+    @Test func `releasing the controller during a restart releases the engine and its web view`() async throws {
+        weak var engine: (any ChartEngine)?
+        weak var webView: PlatformView?
+        do {
+            let controller = try await stateChart(MemorySource(name: "mem", bars: .hourly(count: 100)))
+            let view = try #require(controller.engine.platformView as? WKWebView)
+            engine = controller.engine
+            webView = view
+            // WebKit need not report the end of a load it was told to stop; this one reports nothing at all.
+            let restart = LoadingTrigger(view, whenLoading: true) { view.navigationDelegate = nil }
+            terminateWebContent(of: view)
+            try await until { restart.hasFired }
+        }
+        try await until(timeout: .seconds(5)) { engine == nil && webView == nil }
+    }
+
+    @Test(arguments: [
+        JSONValue.null, .string("corrupt"), .object(["workspace": .null]),
+        .object(["workspace": .object(["version": .number(1)]), "theme": .number(42)]),
+    ])
+    func `a malformed saved snapshot leaves the chart on its own market`(document: JSONValue) async throws {
+        let source = MemorySource(name: "mem", bars: .hourly(count: 300))
+        let stored = ChartSnapshot(engine: VelaEngine.name, engineVersion: VelaEngine.version, document: document)
+        let controller = try await stateChart(
+            source, symbol: "MEM:A", configuration: ChartConfiguration(stateStore: InMemoryStateStore(stored: stored)))
+        #expect(controller.symbol == "MEM:A")
+        #expect(source.requests.first?.symbol == "MEM:A")
+        #expect((controller.engine as? VelaEngine)?.debugScriptErrors.count == 1)
+    }
+
+    @Test func `a web content process that dies after the restart spacing restarts again`() async throws {
+        let controller = try await stateChart(MemorySource(name: "mem", bars: .hourly(count: 300)))
+        let engine = try #require(controller.engine as? VelaEngine)
+        let webView = try #require(engine.platformView as? WKWebView)
+        engine.restartSpacing = .zero
+
+        for _ in 1...2 {
+            terminateWebContent(of: webView)
+            try await until { controller.phase == .loading }
+            try await until { controller.phase == .ready }
+        }
     }
 
     @Test func `reloading drops the failure of a request its source answers late`() async throws {
@@ -256,16 +346,56 @@ extension VelaEngineTests {
         else { return nil }
         return list.count
     }
+}
 
-    /// Tells the web view's host that its web content process ended, as WebKit does when the system kills it.
-    private func terminateWebContent(of webView: WKWebView) {
-        webView.navigationDelegate?.webViewWebContentProcessDidTerminate?(webView)
+/// Tells the web view's host that its web content process ended, as WebKit does when the system kills it.
+@MainActor private func terminateWebContent(of webView: WKWebView) {
+    webView.navigationDelegate?.webViewWebContentProcessDidTerminate?(webView)
+}
+
+/// Records the events an engine reports.
+@MainActor private final class EventLog {
+    private(set) var events: [EngineEvent] = []
+    private var task: Task<Void, Never>?
+
+    init(_ events: AsyncStream<EngineEvent>) {
+        task = Task { [weak self] in
+            for await event in events { self?.events.append(event) }
+        }
+    }
+
+    isolated deinit {
+        task?.cancel()
+    }
+
+    var readyCount: Int {
+        events.count { if case .ready = $0 { true } else { false } }
+    }
+
+    var failures: [ChartError] {
+        events.compactMap { if case .failed(let error) = $0 { error } else { nil } }
     }
 }
 
-/// Whether an engine has reported `ready`.
-@MainActor private final class Readiness {
-    var isReady = false
+/// Runs an action the first time a web view starts or stops loading.
+@MainActor private final class LoadingTrigger {
+    private(set) var hasFired = false
+    private var observation: NSKeyValueObservation?
+
+    /// Runs `action` the first time `webView` starts loading, when `isLoading`, or stops, when not.
+    init(_ webView: WKWebView, whenLoading isLoading: Bool, _ action: @escaping @MainActor () -> Void) {
+        observation = webView.observe(\.isLoading) { [weak self] webView, _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.hasFired, webView.isLoading == isLoading else { return }
+                self.hasFired = true
+                action()
+            }
+        }
+    }
+
+    isolated deinit {
+        observation?.invalidate()
+    }
 }
 
 /// Collects the replies to page messages a test delivers.

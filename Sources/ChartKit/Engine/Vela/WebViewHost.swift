@@ -100,12 +100,17 @@ final class WebViewHost: NSObject {
         }
     }
 
+    /// Stops loading and fails a `load` still waiting at once, since WebKit need not report a load it stopped.
+    func cancelLoad() {
+        webView.stopLoading()
+        finishLoad(throwing: CancellationError())
+    }
+
     /// Removes the message handler, stops loading and drops the callbacks.
     func teardown() {
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: Self.handlerName, contentWorld: .page)
-        webView.stopLoading()
-        finishLoad(throwing: CancellationError())
+        cancelLoad()
         onMessage = nil
         onOpenURL = nil
         onTerminate = nil

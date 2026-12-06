@@ -311,23 +311,45 @@
     return document;
   }
 
+  function isObject(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
+  // Throws unless `document` has the shape `snapshotDocument` gives it. Vela checks the contents of the parts it
+  // reads itself.
+  function requireSnapshotDocument(document) {
+    if (!isObject(document) || !isObject(document.workspace)) throw new Error('The snapshot document is malformed.');
+    const { drawingsBySymbol = {}, theme: savedTheme = null, candlesBeforeHollow: candles = null } = document;
+    if (!isObject(drawingsBySymbol) || !Object.values(drawingsBySymbol).every(isObject)) {
+      throw new Error("The snapshot's drawings are malformed.");
+    }
+    if (savedTheme !== null && typeof savedTheme !== 'string' && !isObject(savedTheme)) {
+      throw new Error("The snapshot's theme is malformed.");
+    }
+    if (candles !== null && !(isObject(candles) && typeof candles.bodyVisible === 'boolean'
+      && typeof candles.borderVisible === 'boolean')) {
+      throw new Error("The snapshot's candle look is malformed.");
+    }
+  }
+
   // Puts a snapshot document in place: Vela's workspace state, then every symbol's drawings, the current symbol's
   // on the chart. The saved style and candle look replace the chart's, and Swift is told the style. The chart
-  // keeps its theme.
+  // keeps its theme. A malformed document throws before anything changes.
   function applySnapshot(document) {
+    requireSnapshotDocument(document);
     const from = chart.renderer.get('priceStyle');
-    candlesBeforeHollow = document.candlesBeforeHollow ?? null;
     // The saved colors are applied under the theme they were saved with, and the swap back to the chart's theme
     // re-bases those that theme gave, keeping the ones the user picked.
     const savedTheme = document.theme ?? null;
-    if (savedTheme !== null) workspace.setTheme(savedTheme);
     applyingPriceStyle = true;
     try {
+      if (savedTheme !== null) workspace.setTheme(savedTheme);
       workspace.applyState(document.workspace);
     } finally {
       applyingPriceStyle = false;
+      if (savedTheme !== null) workspace.setTheme(theme);
     }
-    if (savedTheme !== null) workspace.setTheme(theme);
+    candlesBeforeHollow = document.candlesBeforeHollow ?? null;
     drawingsBySymbol.clear();
     for (const [symbol, drawings] of Object.entries(document.drawingsBySymbol ?? {})) drawingsBySymbol.set(symbol, drawings);
     drawingsSymbol = symbolKey(chart.market.symbol);
@@ -511,7 +533,14 @@
       drawingsSymbol = symbolKey(chart.market.symbol);
       applyPriceStyle(options);
       forwardEvents();
-      if (options.snapshot !== undefined) applySnapshot(options.snapshot);
+      if (options.snapshot !== undefined) {
+        // A saved state that cannot be restored must not keep the chart from starting, launch after launch.
+        try {
+          applySnapshot(options.snapshot);
+        } catch (error) {
+          post({ kind: 'jsError', message: `The saved chart state was not restored: ${String(error)}` });
+        }
+      }
       // Registering a provider that serves the symbol fires the first load, so a restored chart loads its own market.
       for (const source of options.sources) chart.data.registerProvider(source.name, makeProvider(source));
       if (options.debug) {
