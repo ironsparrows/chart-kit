@@ -82,6 +82,24 @@ extension ChartControllerTests {
             #expect(controller.phase == .failed(error))
         }
 
+        @Test func `preparing alone starts the engine`() async throws {
+            let engine = RecordingEngine()
+            let controller = ChartController(engine: engine, symbol: "BINANCE:BTCUSDT", timeframe: .oneHour)
+            controller.prepare()
+            try await until { engine.startCount == 1 }
+        }
+
+        @Test func `preparing then starting starts the engine once`() async throws {
+            let engine = RecordingEngine()
+            let controller = ChartController(engine: engine, symbol: "BINANCE:BTCUSDT", timeframe: .oneHour)
+            controller.prepare()
+            controller.prepare()
+            await controller.start()
+            try await until { engine.startCount >= 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(engine.startCount == 1)
+        }
+
         @Test func `starting twice starts the engine once`() async {
             let (controller, engine) = await ChartControllerTests.started()
             await controller.start()

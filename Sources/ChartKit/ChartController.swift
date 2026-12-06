@@ -175,6 +175,12 @@ public final class ChartController {
         await boot(snapshot: loaded)
     }
 
+    /// Starts the engine and loads the chart's web content without waiting for a view, so the first frame
+    /// is ready sooner once the chart appears. Calling it again, or calling `start()` afterwards, does nothing more.
+    public func prepare() {
+        Task { await start() }
+    }
+
     /// Restarts the engine from a fresh snapshot of the running chart, or the last one saved, and
     /// loads the current market again. Does nothing while the chart is starting.
     public func reload() async {
