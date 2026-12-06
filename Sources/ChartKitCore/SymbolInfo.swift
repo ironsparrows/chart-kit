@@ -141,6 +141,33 @@ public struct TradingSession: Hashable, Sendable, Codable {
         self.extended = extended
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case opens, closes, extended
+    }
+
+    /// Throws `DecodingError` when only one of `opens` and `closes` is present, or `extended` has no regular hours.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let opens = try container.decodeIfPresent(TimeOfDay.self, forKey: .opens)
+        let closes = try container.decodeIfPresent(TimeOfDay.self, forKey: .closes)
+        let extended = try container.decodeIfPresent(ClosedRange<TimeOfDay>.self, forKey: .extended)
+        guard (opens == nil) == (closes == nil), opens != nil || extended == nil else {
+            throw DecodingError.dataCorrupted(
+                .init(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "A trading session needs both opens and closes, or neither."))
+        }
+        self.init(opens: opens, closes: closes, extended: extended)
+    }
+
+    /// Encodes only the hours that are set.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(opens, forKey: .opens)
+        try container.encodeIfPresent(closes, forKey: .closes)
+        try container.encodeIfPresent(extended, forKey: .extended)
+    }
+
     /// Trades around the clock.
     public static let continuous = TradingSession(opens: nil, closes: nil, extended: nil)
 
