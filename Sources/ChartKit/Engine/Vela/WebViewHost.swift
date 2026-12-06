@@ -30,8 +30,8 @@ final class WebViewHost: NSObject {
     let webView: WKWebView
 
     private static let handlerName = "chartkit"
-    /// Hosts the attribution link may point to.
-    private static let attributionHosts = ["velacharts.dev", "luxalgo.com"]
+    /// The host the attribution link may point to, with its subdomains.
+    private static let attributionHost = "velacharts.dev"
     private static let pageURL = URL(string: "chartkit://bundle/chart.html")!
 
     private var onMessage: (@MainActor (String) async -> String?)?
@@ -51,6 +51,7 @@ final class WebViewHost: NSObject {
         self.onTerminate = onTerminate
 
         let configuration = WKWebViewConfiguration()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.setURLSchemeHandler(BundleSchemeHandler(), forURLScheme: BundleSchemeHandler.scheme)
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
@@ -102,10 +103,8 @@ final class WebViewHost: NSObject {
     static func decide(url: URL?, isUserLink: Bool) -> NavigationDecision {
         guard let url, let scheme = url.scheme?.lowercased() else { return .cancel }
         if scheme == BundleSchemeHandler.scheme { return .allow }
-        guard isUserLink, scheme == "https" || scheme == "http", let host = url.host?.lowercased() else {
-            return .cancel
-        }
-        let isAttribution = attributionHosts.contains { host == $0 || host.hasSuffix(".\($0)") }
+        guard isUserLink, scheme == "https", let host = url.host?.lowercased() else { return .cancel }
+        let isAttribution = host == attributionHost || host.hasSuffix(".\(attributionHost)")
         return isAttribution ? .openExternally(url) : .cancel
     }
 
@@ -160,7 +159,7 @@ extension WebViewHost: WKUIDelegate {
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if case .openExternally(let url) = Self.decide(url: navigationAction.request.url, isUserLink: true) {
+        if case .openExternally(let url) = Self.decide(url: navigationAction.request.url, isUserLink: navigationAction.navigationType == .linkActivated) {
             onOpenURL?(url)
         }
         return nil

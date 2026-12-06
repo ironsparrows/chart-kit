@@ -31,7 +31,7 @@ struct WebViewHostTests {
         #expect(webgl as? Bool == true)
 
         let fetched = try await host.webView.callAsyncJavaScript(
-            "try { await fetch('https://example.com'); return 'reached' } catch (e) { return 'blocked' }",
+            "try { await fetch('https://example.com', { mode: 'no-cors' }); return 'reached' } catch (e) { return 'blocked' }",
             contentWorld: .page)
         #expect(fetched as? String == "blocked")
     }
@@ -66,7 +66,7 @@ struct WebViewHostTests {
         await #expect(throws: ChartError.self) { try await host.call(.push, json: "{}") }
     }
 
-    @Test(arguments: ["https://evil.example/", "file:///etc/hosts"])
+    @Test(arguments: ["https://evil.example/", "file:///etc/hosts", "about:blank"])
     func `a script navigation away from the bundle is cancelled`(target: String) async throws {
         let probe = Probe()
         let host = probe.makeHost()
