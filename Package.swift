@@ -8,6 +8,7 @@ let package = Package(
     products: [
         .library(name: "ChartKitCore", targets: ["ChartKitCore"]),
         .library(name: "ChartKit", targets: ["ChartKit"]),
+        .library(name: "BinanceMarketData", targets: ["BinanceMarketData"]),
     ],
     dependencies: [
         .package(url: "https://github.com/pointfreeco/swift-snapshot-testing", from: "1.18.0"),
@@ -29,6 +30,11 @@ let package = Package(
             swiftSettings: swiftSettings(isolatedToMainActor: false)
         ),
         .target(
+            name: "BinanceMarketData",
+            dependencies: ["ChartKitCore", "MarketData"],
+            swiftSettings: swiftSettings(isolatedToMainActor: false)
+        ),
+        .target(
             name: "ChartKitTestSupport",
             dependencies: [
                 "MarketData",
@@ -44,6 +50,12 @@ let package = Package(
         .testTarget(
             name: "MarketDataTests",
             dependencies: ["MarketData", "ChartKitTestSupport"],
+            swiftSettings: swiftSettings(isolatedToMainActor: false)
+        ),
+        .testTarget(
+            name: "BinanceMarketDataTests",
+            dependencies: ["BinanceMarketData", "MarketData", "ChartKitTestSupport"],
+            resources: [.copy("Fixtures")],
             swiftSettings: swiftSettings(isolatedToMainActor: false)
         ),
         .testTarget(
