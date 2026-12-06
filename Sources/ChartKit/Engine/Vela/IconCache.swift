@@ -19,6 +19,16 @@ final actor IconCache {
         case notAnImage
         /// The response is larger than 512 KB.
         case tooLarge
+
+        /// Why the icon was refused, in words.
+        fileprivate var reason: String {
+            switch self {
+            case .unregistered: "no URL is registered under its hash"
+            case .status(let status): "status \(status)"
+            case .notAnImage: "not an image"
+            case .tooLarge: "larger than 512 KB"
+            }
+        }
     }
 
     /// Where icons are kept by default: `ChartKit/Icons` inside the app's own folder of the caches directory, named
@@ -73,8 +83,7 @@ final actor IconCache {
             do {
                 return try await Self.fetch(url, with: session)
             } catch {
-                let address = (url.host ?? "") + url.path, reason = String(describing: error)
-                logger.error("The icon at \(address, privacy: .public) was not fetched: \(reason, privacy: .public)")
+                logger.error("\(Self.fetchFailure(at: url, error), privacy: .public)")
                 throw error
             }
         }
@@ -86,6 +95,20 @@ final actor IconCache {
             store(icon, as: hash)
         }
         return (icon.data, icon.mimeType)
+    }
+
+    /// The line logged when fetching `url` failed with `error`: the URL's host and path, and why it failed, as
+    /// `reason(for:)` gives it. The query, fragment and credentials are left out, since they can carry tokens.
+    static func fetchFailure(at url: URL, _ error: any Error) -> String {
+        "The icon at \(url.host ?? "")\(url.path) was not fetched: \(reason(for: error))"
+    }
+
+    /// Why a fetch failed, leaving out what the error carries about its request, such as the full URL: the case of a
+    /// `Refusal`, the code of a `URLError`, or else only the error's type.
+    static func reason(for error: any Error) -> String {
+        if let refusal = error as? Refusal { return refusal.reason }
+        if let error = error as? URLError { return "URLError \(error.code.rawValue)" }
+        return String(describing: type(of: error))
     }
 
     /// Downloads `url`, refusing a response that fails, is not an image or grows past the largest icon before

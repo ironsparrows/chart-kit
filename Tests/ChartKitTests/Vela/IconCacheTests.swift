@@ -106,6 +106,14 @@ struct IconCacheTests {
         #expect(StubURLProtocol.requests(to: url) == 1)
     }
 
+    @Test(arguments: FailedFetch.allCases)
+    func `a failed fetch is logged with the URL's host and path only`(failed: FailedFetch) throws {
+        let url = try #require(URL(string: "https://user:pass@icons.example/a/b.png?token=SECRET#part"))
+        let message = IconCache.fetchFailure(at: url, failed.error(for: url))
+        #expect(message == "The icon at icons.example/a/b.png was not fetched: \(failed.reason)")
+        #expect(!message.contains("SECRET") && !message.contains("pass"))
+    }
+
     @Test func `icons are kept in the app's own caches folder by default`() {
         let owner = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
         #expect(IconCache.defaultDirectory.pathComponents.suffix(3) == [owner, "ChartKit", "Icons"])
@@ -162,5 +170,30 @@ enum BadStoredIcon: CaseIterable, Sendable {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         return try! encoder.encode(icon)
+    }
+}
+
+/// An error a failed icon fetch can end with, carrying the URL the way URLSession's errors do, and the reason logged
+/// for it.
+enum FailedFetch: CaseIterable, Sendable {
+    case urlError, refusal, other
+
+    func error(for url: URL) -> any Error {
+        let userInfo: [String: Any] = [
+            NSURLErrorFailingURLErrorKey: url, NSURLErrorFailingURLStringErrorKey: url.absoluteString,
+        ]
+        return switch self {
+        case .urlError: URLError(.cannotFindHost, userInfo: userInfo)
+        case .refusal: IconCache.Refusal.status(404)
+        case .other: NSError(domain: "Other", code: 1, userInfo: userInfo)
+        }
+    }
+
+    var reason: String {
+        switch self {
+        case .urlError: "URLError -1003"
+        case .refusal: "status 404"
+        case .other: "NSError"
+        }
     }
 }
