@@ -186,10 +186,10 @@ extension VelaEngineTests {
             renderer.set('priceStyle', 'bars');
             renderer.set('priceStyle', 'candles');
             """, contentWorld: .page)
-        try await until { controller.seriesStyle == .candles }
-        let look = try await candleLook(in: controller)
-        #expect(look.body == true)
-        #expect(look.border == false)
+        try await until {
+            let look = try await candleLook(in: controller)
+            return controller.seriesStyle == .candles && look.body == true && look.border == false
+        }
     }
 
     @Test func `candles keep the candle look set in the chart`() async throws {

@@ -27,6 +27,9 @@ final class WebViewHost: NSObject {
         }
     }
 
+    /// Handles one page message and calls `reply` exactly once with the answer, or `nil` for none.
+    typealias MessageHandler = @MainActor (_ message: String, _ reply: @escaping @MainActor (String?) -> Void) -> Void
+
     /// The view that shows the chart.
     let webView: WKWebView
 
@@ -35,15 +38,15 @@ final class WebViewHost: NSObject {
     private static let attributionHost = "velacharts.dev"
     private static let pageURL = URL(string: "chartkit://bundle/chart.html")!
 
-    private var onMessage: (@MainActor (String) async -> String?)?
+    private var onMessage: MessageHandler?
     private var onOpenURL: (@MainActor (URL) -> Void)?
     private var onTerminate: (@MainActor () -> Void)?
     private var loadContinuation: CheckedContinuation<Void, any Error>?
 
-    /// Creates the web view. `onMessage` answers every page message, `onOpenURL` receives the attribution link and
-    /// `onTerminate` runs when the web content process dies.
+    /// Creates the web view. `onMessage` gets every page message in the order the page posted it, `onOpenURL`
+    /// receives the attribution link and `onTerminate` runs when the web content process dies.
     init(
-        onMessage: @escaping @MainActor (String) async -> String?,
+        onMessage: @escaping MessageHandler,
         onOpenURL: @escaping @MainActor (URL) -> Void,
         onTerminate: @escaping @MainActor () -> Void
     ) {
@@ -119,9 +122,9 @@ final class WebViewHost: NSObject {
         if let error { continuation.resume(throwing: error) } else { continuation.resume() }
     }
 
-    fileprivate func receive(_ body: Any) async -> String? {
-        guard let message = body as? String else { return nil }
-        return await onMessage?(message)
+    fileprivate func receive(_ body: Any, reply: @escaping @MainActor (String?) -> Void) {
+        guard let message = body as? String, let onMessage else { return reply(nil) }
+        onMessage(message, reply)
     }
 }
 
@@ -174,6 +177,9 @@ extension WebViewHost: WKUIDelegate {
 // MARK: - Script messages
 
 /// Forwards page messages to the host without letting the content controller keep the host alive.
+///
+/// WebKit calls this completion-handler form in the order the page posted. Its `async` form runs each message
+/// in a task of its own, and those tasks can start out of order.
 @MainActor
 private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
     private weak var host: WebViewHost?
@@ -182,7 +188,11 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandlerWi
         self.host = host
     }
 
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
-        (await host?.receive(message.body), nil)
+    func userContentController(
+        _ controller: WKUserContentController, didReceive message: WKScriptMessage,
+        replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
+    ) {
+        guard let host else { return replyHandler(nil, nil) }
+        host.receive(message.body) { replyHandler($0, nil) }
     }
 }

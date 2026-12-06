@@ -37,7 +37,10 @@ final class VelaEngine: ChartEngine {
         (events, continuation) = AsyncStream.makeStream()
         weak var engine: VelaEngine?
         host = WebViewHost(
-            onMessage: { await engine?.receive($0) },
+            onMessage: { message, reply in
+                guard let engine else { return reply(nil) }
+                engine.receive(message, reply: reply)
+            },
             onOpenURL: { engine?.openURL?($0) },
             onTerminate: { engine?.webContentTerminated() })
         liveBars = LiveBars(push: { await engine?.pushLive($0) })
@@ -102,21 +105,28 @@ final class VelaEngine: ChartEngine {
 
     // MARK: - Page messages
 
-    /// Answers a data request with its reply, or folds an event into `events`. Malformed messages are logged
-    /// and dropped.
-    private func receive(_ json: String) async -> String? {
-        guard isRunning else { return nil }
+    /// Folds an event into `events` at once, so events keep the page's order, and replies `nil`. A data request
+    /// is answered through `reply` once its source has, without holding up the messages after it. Malformed
+    /// messages are logged and dropped.
+    private func receive(_ json: String, reply: @escaping @MainActor (String?) -> Void) {
+        guard isRunning else { return reply(nil) }
         let message: VelaBridge.Inbound
         do {
             message = try VelaBridge.decodeInbound(json)
         } catch {
             logger.error("Dropped a page message: \(String(describing: error), privacy: .public)")
-            return nil
+            return reply(nil)
         }
         switch message {
-        case .bars(let request): return await barsReply(for: request)
-        case .symbols(let name): return await symbolsReply(from: name)
-        case .symbolInfo(let symbol): return await symbolInfoReply(for: symbol)
+        case .bars(let request):
+            Task { reply(await barsReply(for: request)) }
+            return
+        case .symbols(let name):
+            Task { reply(await symbolsReply(from: name)) }
+            return
+        case .symbolInfo(let symbol):
+            Task { reply(await symbolInfoReply(for: symbol)) }
+            return
         case .subscribe(let id, let symbol, let timeframe): subscribe(id: id, symbol: symbol, timeframe: timeframe)
         case .unsubscribe(let id): liveBars.unsubscribe(id: id)
         case .loadStarted: continuation.yield(.loading)
@@ -133,7 +143,7 @@ final class VelaEngine: ChartEngine {
         case .drawingToolChanged(let tool): continuation.yield(.drawingToolChanged(tool))
         case .scriptError(let text): logger.error("Chart script error: \(text, privacy: .public)")
         }
-        return nil
+        reply(nil)
     }
 
     /// Fetches history off the main actor. A thrown error goes to `events`; an unavailable timeframe does not.

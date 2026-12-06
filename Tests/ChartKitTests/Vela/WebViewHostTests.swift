@@ -14,7 +14,10 @@ import WebKit
 
         func makeHost() -> WebViewHost {
             WebViewHost(
-                onMessage: { [self] message in messages.append(message); return reply },
+                onMessage: { [self] message, answer in
+                    messages.append(message)
+                    answer(reply)
+                },
                 onOpenURL: { [self] url in urls.append(url) },
                 onTerminate: { [self] in terminations += 1 }
             )
@@ -46,6 +49,18 @@ import WebKit
             "return await chartkit.post({ hello: 1 })", contentWorld: .page)
         #expect(reply as? String == "ok")
         #expect(probe.messages == [#"{"hello":1}"#])
+    }
+
+    @Test func `page messages reach Swift in the order the page posted them`() async throws {
+        let probe = Probe()
+        let host = probe.makeHost()
+        defer { host.teardown() }
+        try await host.load()
+
+        _ = try await host.webView.callAsyncJavaScript(
+            "await Promise.all(Array.from({ length: 200 }, (_, index) => chartkit.post({ index })))",
+            contentWorld: .page)
+        #expect(probe.messages == (0..<200).map { #"{"index":\#($0)}"# })
     }
 
     @Test func `call runs a page function with the json payload`() async throws {
