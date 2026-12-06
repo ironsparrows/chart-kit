@@ -12,13 +12,13 @@ Add ChartKit with Swift Package Manager and depend on its `ChartKit` product. It
 
 ### Show a chart
 
-Create the controller once and keep it somewhere long-lived, such as `@State`:
+Create the controller once, in your app's `@main` type or another model that lives as long as the screen, and pass it down:
 
 ```swift
 import ChartKit
 import SwiftUI
 
-struct MarketScreen: View {
+struct MarketApp: App {
     @State private var chart = ChartController(
         dataSource: ExchangeSource(),
         symbol: "EXCHANGE:BTCUSD",
@@ -29,15 +29,17 @@ struct MarketScreen: View {
         )
     )
 
-    var body: some View {
-        ChartView(chart)
+    var body: some Scene {
+        WindowGroup {
+            ChartView(chart)
+        }
     }
 }
 ```
 
 `ExchangeSource` is a ``MarketDataSource`` of your own; <doc:WritingADataSource> builds it. A symbol such as `EXCHANGE:BTCUSD` names its source before the colon, and a symbol without one reads from the first source.
 
-``ChartView`` starts the chart when it appears. The controller owns the chart's web view, so rebuilding the view never reloads the chart. The first chart of a launch can take a moment while the system starts the web content process; call ``ChartController/prepare()`` early, before the view appears, to have it ready sooner.
+The controller owns the chart's web view. SwiftUI evaluates a view's `@State` initial value each time the view is rebuilt, so a controller created inside a view would build and throw away a web view on every rebuild. ``ChartView`` starts the chart when it appears, and rebuilding it never reloads the chart. The first chart of a launch can take a moment while the system starts the web content process; call ``ChartController/prepare()`` early, before the view appears, to have it ready sooner.
 
 ``ChartConfiguration`` holds the options that stay fixed while the chart runs: the layout, the timeframes the chart offers, the locale and time zone, the indicators of a new chart, where state is saved, and what the attribution link and the screenshot button do.
 

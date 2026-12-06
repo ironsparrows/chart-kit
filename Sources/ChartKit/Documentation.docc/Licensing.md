@@ -18,8 +18,10 @@ ChartKit bundles Vela 0.11.1 by LuxAlgo, which is licensed under the Apache Lice
 
 An app that ships ChartKit must:
 
-- include ChartKit's licence and notice, and the third-party notices, in its acknowledgements or licences screen;
+- include ChartKit's `LICENSE` and `NOTICE`, `THIRD_PARTY_NOTICES.md` and every licence text in `LICENSES/` in its acknowledgements or licences screen;
 - keep Vela's attribution mark visible on every screen that shows a chart.
+
+The MIT and Apache licences of the bundled packages require their text to travel with the app, so the files in `LICENSES/` belong in the acknowledgements as well as the notices. None of these files is copied into your app's bundle: take them from the ChartKit package checkout, the folder Xcode shows for ChartKit under Package Dependencies.
 
 ChartKit always draws Vela's attribution mark on the chart. It never turns the mark off and has no API to hide it, so make sure your own views don't cover it. The mark links to the Vela project page, which opens outside the app through ``ChartConfiguration/openURL``; it is the only link that leaves the chart.
 

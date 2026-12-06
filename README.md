@@ -23,6 +23,7 @@ Add the package with Swift Package Manager and depend on the `ChartKit` product:
 
 ```swift
 dependencies: [
+    // Replace OWNER with the repository's owner, and `branch: "main"` with `from:` a version once one is tagged.
     .package(url: "https://github.com/OWNER/chart-kit.git", branch: "main"),
 ],
 targets: [
@@ -38,7 +39,7 @@ In Xcode, choose **File > Add Package Dependencies…**, enter the repository UR
 import ChartKit
 import SwiftUI
 
-struct MarketScreen: View {
+struct MarketApp: App {
     @State private var chart = ChartController(
         dataSource: ExchangeSource(),
         symbol: "EXCHANGE:BTCUSD",
@@ -49,13 +50,15 @@ struct MarketScreen: View {
         )
     )
 
-    var body: some View {
-        ChartView(chart)
+    var body: some Scene {
+        WindowGroup {
+            ChartView(chart)
+        }
     }
 }
 ```
 
-`ExchangeSource` is your data source, shown in the next section. `ChartView` starts the chart when it appears. The controller owns the chart's web view, so keep it somewhere long-lived, such as `@State`: rebuilding `ChartView` never reloads the chart. Call `chart.prepare()` to warm the chart up before its view appears.
+Put the controller in your app's `@main` type, as `MarketApp` does here, or in another model that lives as long as the screen, and pass it down. The controller owns the chart's web view, and SwiftUI evaluates a view's `@State` initial value each time the view is rebuilt, so a controller created inside a view would build and throw away a web view on every rebuild. `ExchangeSource` is your data source, shown in the next section. `ChartView` starts the chart when it appears, and rebuilding it never reloads the chart. Call `chart.prepare()` to warm the chart up before its view appears.
 
 Set a property to change the chart, and read it to follow changes the user makes in the chart:
 
@@ -92,15 +95,17 @@ struct ExchangeSource: MarketDataSource {
         return try JSONDecoder().decode([[Double]].self, from: data).map(Self.bar)
     }
 
-    static func bar(_ row: [Double]) -> Bar {
-        Bar(time: Date(timeIntervalSince1970: row[0] / 1_000),
-            open: row[1], high: row[2], low: row[3], close: row[4], volume: row[5])
+    static func bar(_ row: [Double]) throws -> Bar {
+        guard row.count == 6 else { throw URLError(.cannotParseResponse) }
+        return Bar(time: Date(timeIntervalSince1970: row[0] / 1_000),
+                   open: row[1], high: row[2], low: row[3], close: row[4], volume: row[5])
     }
 }
 ```
 
 - `name` identifies the source in symbols (`EXCHANGE:BTCUSD`) and in saved state, so keep it stable. A symbol without a source reads from the chart's first source.
 - The chart asks for the newest bars first, then for older pages ending at `range.to` as the user scrolls back.
+- A sandboxed macOS app needs the outgoing connections entitlement, `com.apple.security.network.client`, for a source that uses `URLSession` and for symbol icons.
 - Everything else has a default. `displayName` is `name`, `symbols()` lists nothing, `symbolInfo(for:)` knows nothing, and `liveBars(for:timeframe:)` polls `bars(for:)` every 5 seconds. Implement `symbols()` to fill the chart's symbol search, and `liveBars(for:timeframe:)` to stream updates.
 - Throw `MarketDataError.timeframeUnavailable(finest:suggested:)` for a timeframe the source cannot serve, and the chart moves to the suggested one, if any. Any other error is reported by `chart.dataSourceErrors()`, and a market left without bars shows a no-data message with a Retry button.
 
@@ -146,7 +151,7 @@ ChartKit bundles Vela 0.11.1 by LuxAlgo, which is also Apache-2.0, together with
 
 An app that ships ChartKit must:
 
-- include ChartKit's licence and notice, and the third-party notices, in its acknowledgements or licences screen;
+- include ChartKit's `LICENSE` and `NOTICE`, `THIRD_PARTY_NOTICES.md` and every licence text in `LICENSES/` in its acknowledgements or licences screen, since the MIT and Apache licences of the bundled packages require their text to travel with the app. These files are not copied into your app's bundle: take them from the ChartKit package checkout, the folder Xcode shows for ChartKit under Package Dependencies;
 - keep Vela's attribution mark visible on every screen that shows a chart. ChartKit always draws the mark, never turns it off and has no API to hide it, so don't cover it with your own views. The mark's link is the only one that opens outside the app, through `ChartConfiguration.openURL`.
 
 The bundle contains no AGPL code: Vela's AGPL scripting addon is not included, and neither is Vela Pro. The bundle script fails if either appears, or if any bundled package has a licence other than MIT, Apache-2.0, ISC, BSD-2-Clause or BSD-3-Clause.

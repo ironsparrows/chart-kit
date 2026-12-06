@@ -33,12 +33,15 @@ struct ExchangeSource: MarketDataSource {
         return try JSONDecoder().decode([[Double]].self, from: data).map(Self.bar)
     }
 
-    static func bar(_ row: [Double]) -> Bar {
-        Bar(time: Date(timeIntervalSince1970: row[0] / 1_000),
-            open: row[1], high: row[2], low: row[3], close: row[4], volume: row[5])
+    static func bar(_ row: [Double]) throws -> Bar {
+        guard row.count == 6 else { throw URLError(.cannotParseResponse) }
+        return Bar(time: Date(timeIntervalSince1970: row[0] / 1_000),
+                   open: row[1], high: row[2], low: row[3], close: row[4], volume: row[5])
     }
 }
 ```
+
+A sandboxed macOS app needs the outgoing connections entitlement, `com.apple.security.network.client`, for a source like this one, which uses `URLSession`, and for symbol icons.
 
 A ``BarRequest`` names the ``Symbol``, the ``Timeframe`` and a range whose `from`, `to` and `limit` are each optional. The chart first asks for the newest bars with a limit, then for older pages ending at `to` as the user scrolls back. Return bars oldest first; the newest may be the one still forming. Each ``Bar`` is stamped with its opening time, and its volume is optional. The chart sorts what you return, keeps the last bar for each opening time and drops any bar with a value that is not finite.
 
@@ -70,7 +73,7 @@ extension ExchangeSource {
                 do {
                     while true {
                         guard case .string(let text) = try await socket.receive() else { continue }
-                        continuation.yield(Self.bar(try JSONDecoder().decode([Double].self, from: Data(text.utf8))))
+                        continuation.yield(try Self.bar(JSONDecoder().decode([Double].self, from: Data(text.utf8))))
                     }
                 } catch {
                     continuation.finish(throwing: error)

@@ -8,7 +8,7 @@ import Testing
 
 // MARK: - Quick start
 
-struct MarketScreen: View {
+struct MarketApp: App {
     @State private var chart = ChartController(
         dataSource: ExchangeSource(),
         symbol: "EXCHANGE:BTCUSD",
@@ -19,8 +19,10 @@ struct MarketScreen: View {
         )
     )
 
-    var body: some View {
-        ChartView(chart)
+    var body: some Scene {
+        WindowGroup {
+            ChartView(chart)
+        }
     }
 }
 
@@ -45,9 +47,10 @@ struct ExchangeSource: MarketDataSource {
         return try JSONDecoder().decode([[Double]].self, from: data).map(Self.bar)
     }
 
-    static func bar(_ row: [Double]) -> Bar {
-        Bar(time: Date(timeIntervalSince1970: row[0] / 1_000),
-            open: row[1], high: row[2], low: row[3], close: row[4], volume: row[5])
+    static func bar(_ row: [Double]) throws -> Bar {
+        guard row.count == 6 else { throw URLError(.cannotParseResponse) }
+        return Bar(time: Date(timeIntervalSince1970: row[0] / 1_000),
+                   open: row[1], high: row[2], low: row[3], close: row[4], volume: row[5])
     }
 }
 
@@ -66,7 +69,7 @@ extension ExchangeSource {
                 do {
                     while true {
                         guard case .string(let text) = try await socket.receive() else { continue }
-                        continuation.yield(Self.bar(try JSONDecoder().decode([Double].self, from: Data(text.utf8))))
+                        continuation.yield(try Self.bar(JSONDecoder().decode([Double].self, from: Data(text.utf8))))
                     }
                 } catch {
                     continuation.finish(throwing: error)
@@ -107,8 +110,8 @@ actor MemoryStateStore: ChartStateStore {
 
 @Suite("Documentation samples")
 @MainActor struct DocumentationSamplesTests {
-    @Test func `the quick start builds its screen`() {
-        _ = MarketScreen()
+    @Test func `the quick start builds its app`() {
+        _ = MarketApp()
     }
 
     @Test func `the data source sample reads the newest bars`() async throws {
@@ -140,6 +143,17 @@ actor MemoryStateStore: ChartStateStore {
 
         #expect(bars.count == 2)
         #expect(StubURLProtocol.requests(to: url) == 1)
+    }
+
+    @Test func `the data source sample rejects a row without six values`() async throws {
+        let ticker = UUID().uuidString
+        let url = URL(string: "https://api.example.com/candles?symbol=\(ticker)&seconds=3600&limit=500")!
+        StubURLProtocol.stub(url, with: .init(contentType: "application/json", body: Data("[[1700000000000,1,2,0.5]]".utf8)))
+        let source = ExchangeSource(session: StubURLProtocol.session())
+
+        await #expect(throws: URLError(.cannotParseResponse)) {
+            try await source.bars(for: BarRequest(symbol: Symbol(ticker), timeframe: .oneHour))
+        }
     }
 
     @Test func `the data source sample needs only a name and bars`() async throws {
