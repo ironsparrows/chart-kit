@@ -1,0 +1,11 @@
+{
+  "name": "vela-bundle",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Build inputs for ChartKit's vendored Vela bundle.",
+  "type": "module",
+  "dependencies": {
+    "@luxalgo/vela": "0.11.1",
+    "esbuild": "0.25.12"
+  }
+}

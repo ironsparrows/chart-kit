@@ -20,6 +20,7 @@ let package = Package(
         .target(
             name: "ChartKit",
             dependencies: ["ChartKitCore"],
+            resources: [.copy("Engine/Vela/Resources")],
             swiftSettings: swiftSettings(isolatedToMainActor: true)
         ),
         .target(
