@@ -17,12 +17,20 @@
   // - `state`: `loading` while Vela loads the history (the market's load, or older bars), `failing` once a request
   //   of that load failed, `more` when older bars may exist or the load failed, and `complete` once the source has
   //   nothing older;
-  // - `edge`: the newest left edge of the view since the history last ended. Only a scroll back past it loads older
-  //   bars, so a chart that has just loaded, or failed to load more, asks for nothing until the user scrolls back.
+  // - `edge`: the newest left and right edges of the view, `from` and `to`, since the history last ended. Only a
+  //   scroll back from them loads older bars, so a chart that has just loaded, or failed to load more, asks for
+  //   nothing until the user scrolls back.
   const histories = new Map();
+  // The bars Vela loads a market at when no depth was asked for.
+  const velaDepth = 500;
   // The fewest older bars one load asks for: as many as Vela loads for a market. A load also asks for two visible
   // widths at least, so the bars it adds leave the view more than one width from the oldest bar.
-  const fewestOlderBars = 500;
+  const fewestOlderBars = velaDepth;
+  // The depth the chart loaded markets at before it first loaded older bars of the market on show, or null while it
+  // has not. Vela loads every market it switches to at the depth it was last given, so a switch puts this one back.
+  let depthBeforeOlderBars = null;
+  // Vela's own `setMarket` of the chart, which loads older bars without the switch handling that replaces it.
+  let velaSetMarket = null;
   // The candle look hollow candles replaced, while they are on.
   let candlesBeforeHollow = null;
   // While ChartKit sets the price style itself; Vela's own menu leaves hollow candles.
@@ -417,7 +425,9 @@
 
   // The history entry of the market `key`, made as `loading` when Vela first loads its history.
   function historyOf(key) {
-    if (!histories.has(key)) histories.set(key, { bars: 0, oldest: 0, state: 'loading', edge: -Infinity });
+    if (!histories.has(key)) {
+      histories.set(key, { bars: 0, oldest: 0, state: 'loading', edge: { from: -Infinity, to: -Infinity } });
+    }
     return histories.get(key);
   }
 
@@ -436,7 +446,8 @@
       history.state = reason === 'genesis' && history.state !== 'failing' ? 'complete' : 'more';
       history.bars = barsLoaded;
       history.oldest = oldestTime;
-      history.edge = chart.getVisibleRange()?.from ?? -Infinity;
+      const range = chart.getVisibleRange();
+      history.edge = { from: range?.from ?? -Infinity, to: range?.to ?? -Infinity };
     });
   }
 
@@ -448,15 +459,52 @@
     if (history?.state !== 'more' || chart.replay.state.active) return;
     // Vela ends a market's own load in `depth` even when its source sent fewer bars than asked, and live bars move a
     // view that shows the whole history along, so only a scroll back asks.
-    if (range.from >= history.edge) {
-      history.edge = range.from;
-      return;
-    }
+    if (!scrollsBack(history, range)) return;
     if (history.bars === 0 || range.from - history.oldest > range.to - range.from) return;
-    // Vela keeps the newest `bars` it is asked for, so the depth starts from what it holds, or asked for last.
-    const depth = Math.max(history.bars, chart.market.bars ?? 0);
+    // Vela keeps the newest `bars` it is asked for, and ignores the depth it already has, which a failed load leaves
+    // above the bars it holds.
+    let bars = history.bars + Math.max(fewestOlderBars, Math.ceil(2 * barsIn(range)));
+    if (bars === chart.market.bars) bars += 1;
+    depthBeforeOlderBars ??= chart.market.bars ?? velaDepth;
     history.state = 'loading';
-    chart.setMarket({ bars: depth + Math.max(fewestOlderBars, Math.ceil(2 * barsIn(range))) });
+    velaSetMarket({ bars });
+  }
+
+  // Whether `range` scrolls back from the newest edges since the history last ended: its left edge moved back, or it
+  // starts at the oldest bar and its right edge moved back. Vela starts a view that reaches past the oldest bar at
+  // that bar, so there only the right edge tells a scroll back. A range that does not scroll back moves the edges.
+  function scrollsBack(history, range) {
+    const { edge } = history;
+    if (range.from < edge.from || (range.from <= history.oldest && range.to < edge.to)) return true;
+    edge.from = Math.max(edge.from, range.from);
+    edge.to = Math.max(edge.to, range.to);
+    return false;
+  }
+
+  // Vela loads every market the chart switches to at the depth it was last given, which loads of older bars raise.
+  // The chart's `setMarket`, which ChartKit, Vela's own symbol search and timeframe picker, and a restored state all
+  // call, is replaced on that instance: a switch that asks for no depth of its own loads at the one from before.
+  function keepDepthAcrossSwitches() {
+    velaSetMarket = chart.setMarket.bind(chart);
+    chart.setMarket = (options) => {
+      if (options.bars !== undefined) {
+        depthBeforeOlderBars = null;
+      } else if (depthBeforeOlderBars !== null && switchesMarket(options)) {
+        options = { ...options, bars: depthBeforeOlderBars };
+        depthBeforeOlderBars = null;
+      }
+      return velaSetMarket(options);
+    };
+  }
+
+  // Whether `setMarket(options)` loads a market, as Vela decides it. A depth given with any other change trims or
+  // extends the bars on show instead.
+  function switchesMarket({ force, symbol, timeframe, session, data }) {
+    const market = chart.market;
+    return force === true || data !== undefined
+      || (symbol !== undefined && symbol !== market.symbol)
+      || (timeframe !== undefined && timeframe !== market.timeframe)
+      || (session !== undefined && session !== market.session);
   }
 
   // Vela parks the load of a market no registered provider serves until one registers. It ends the first load
@@ -722,6 +770,7 @@
       // `downloadScreenshot`, which a web view cannot save; the image goes to Swift's share instead.
       workspace.downloadScreenshot = shareScreenshot;
       useSystemClipboard();
+      keepDepthAcrossSwitches();
       theme = options.theme;
       chart.drawings.setClearOnSymbolChange(true);
       drawingsSymbol = symbolKey(chart.market.symbol);

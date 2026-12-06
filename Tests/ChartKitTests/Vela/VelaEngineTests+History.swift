@@ -11,6 +11,7 @@ extension VelaEngineTests {
         #expect(try await engine.debugBarCount() == 500)
 
         try await showOldest(of: bars, holding: 500, in: controller)
+        let shown = try #require(controller.visibleRange)
         let oldest = bars[2_500].time
         try await until { source.requests.contains { $0.range.to == oldest } }
         let request = try #require(source.requests.first { $0.range.to == oldest })
@@ -18,13 +19,23 @@ extension VelaEngineTests {
         #expect(request.range.limit != nil)
         try await until { try await engine.debugBarCount() > 500 }
         #expect(controller.phase == .ready)
+
+        // The view stays on the bars it showed.
+        try await untilPageMessagesHandled(controller)
+        #expect(controller.visibleRange == shown)
+        #expect(try await rangeOnPage(in: controller) == shown)
     }
 
     @Test func `only a scroll back asks for older bars`() async throws {
         let bars = [Bar].hourly(count: 300)
         let (controller, source, _) = try await historyChart(bars)
-        // Near the oldest bar, as the first view already is, but further forward.
-        try await show(bars[120].time, bars[299].time, in: controller)
+        try await until { controller.visibleRange != nil }
+        let first = try #require(controller.visibleRange)
+        let start = try #require(bars.firstIndex { $0.time == first.start })
+        // Near the oldest bar, but forward of the first view.
+        let forward = start + 10
+        try #require(forward <= 299 - forward)
+        try await show(bars[forward].time, bars[299].time, in: controller)
         #expect(try await requestedDepth(in: controller) == nil)
 
         try await show(bars[50].time, bars[250].time, in: controller)
@@ -92,10 +103,30 @@ extension VelaEngineTests {
         source.error = nil
         try await show(bars[2_500].time, bars[2_550].time, in: controller)
         try await until { try await engine.debugBarCount() > 500 }
+        // One chunk past the bars held, and a bar more, as the failed load already asked for that depth: the failure
+        // does not raise the depth the retry asks for.
+        try await untilHistoryEnds(in: controller)
+        #expect(try await engine.debugBarCount() == 1_001)
         #expect(log.phases == [.ready])
     }
 
-    @Test func `a symbol switch resets deepening`() async throws {
+    @Test func `a failed load retries on a scroll back past the oldest bar`() async throws {
+        let bars = [Bar].hourly(count: 3_000)
+        let (controller, source, engine) = try await historyChart(bars)
+        var failures = controller.dataSourceErrors().makeAsyncIterator()
+        source.error = URLError(.notConnectedToInternet)
+        try await showOldest(of: bars, holding: 500, in: controller)
+        _ = try #require(await failures.next())
+        try await untilHistoryEnds(in: controller)
+
+        // Vela starts the view at the oldest bar it holds, so only the right edge moves back.
+        source.error = nil
+        try await show(bars[2_400].time, bars[2_540].time, reportedFrom: bars[2_500].time, in: controller)
+        try await until { try await engine.debugBarCount() > 500 }
+    }
+
+    @Test(arguments: SymbolSwitch.allCases)
+    func `a symbol switch loads the next market at the usual depth`(_ symbolSwitch: SymbolSwitch) async throws {
         let aBars = [Bar].hourly(count: 600), bBars = [Bar].hourly(count: 3_000)
         let a = MemorySource(name: "a", bars: aBars), b = MemorySource(name: "b", bars: bBars)
         let controller = chart(ChartController(dataSources: [a, b], symbol: "A:X", timeframe: .oneHour))
@@ -107,14 +138,13 @@ extension VelaEngineTests {
         try await untilHistoryEnds(in: controller)
         #expect(try await engine.debugBarCount() == 600)
 
-        controller.symbol = "B:X"
+        try await switchSymbol(to: "B:X", by: symbolSwitch, in: controller)
         try await until { !b.requests.isEmpty }
-        try await until { try await engine.debugBarCount() > 0 && controller.phase == .ready }
-        let loaded = try await engine.debugBarCount()
-        try await showOldest(of: bBars, holding: loaded, in: controller)
-        let oldest = bBars[bBars.count - loaded].time
-        try await until { b.requests.contains { $0.range.to == oldest && $0.range.from == nil } }
-        try await until { try await engine.debugBarCount() > loaded }
+        #expect(b.requests.first?.range.limit == 500)
+        try await until { try await engine.debugBarCount() == 500 && controller.phase == .ready }
+        try await showOldest(of: bBars, holding: 500, in: controller)
+        try await until { b.requests.contains { $0.range.to == bBars[2_500].time && $0.range.from == nil } }
+        try await until { try await engine.debugBarCount() > 500 }
     }
 
     @Test func `live bars opened since the history loaded do not cost old bars`() async throws {
@@ -166,11 +196,37 @@ extension VelaEngineTests {
     }
 
     /// Shows the span from `start` to `end` and waits until the page has reported it, which it does after deciding
-    /// whether to load older bars.
-    private func show(_ start: Date, _ end: Date, in controller: ChartController) async throws {
-        let range = DateInterval(start: start, end: end)
-        try await controller.viewport.show(range)
-        try await until { controller.visibleRange == range }
+    /// whether to load older bars. A span that starts before the oldest bar the chart holds is reported from that bar,
+    /// `reportedFrom`.
+    private func show(
+        _ start: Date, _ end: Date, reportedFrom reportedStart: Date? = nil, in controller: ChartController
+    ) async throws {
+        try await controller.viewport.show(DateInterval(start: start, end: end))
+        let reported = DateInterval(start: reportedStart ?? start, end: end)
+        try await until { controller.visibleRange == reported }
+    }
+
+    /// Switches the chart to `symbol` the way `symbolSwitch` names.
+    private func switchSymbol(
+        to symbol: Symbol, by symbolSwitch: SymbolSwitch, in controller: ChartController
+    ) async throws {
+        switch symbolSwitch {
+        case .controller:
+            controller.symbol = symbol
+        case .symbolSearch:
+            _ = try await webView(of: controller).callAsyncJavaScript(
+                "chartkit.debug.workspace.active.setSymbol(symbol)", arguments: ["symbol": symbol.description],
+                contentWorld: .page)
+        }
+    }
+
+    /// The span the page shows, read from Vela.
+    private func rangeOnPage(in controller: ChartController) async throws -> DateInterval? {
+        let range = try await webView(of: controller).callAsyncJavaScript(
+            "const range = chartkit.debug.workspace.chart.getVisibleRange(); return range && [range.from, range.to]",
+            contentWorld: .page) as? [Double]
+        let dates = range?.map { Date(timeIntervalSince1970: $0 / 1_000) }
+        return dates.map { DateInterval(start: $0[0], end: $0[1]) }
     }
 
     /// Waits until Vela has finished the history load under way.
@@ -221,6 +277,14 @@ extension VelaEngineTests {
     private func webView(of controller: ChartController) throws -> WKWebView {
         try #require(controller.engine.platformView as? WKWebView)
     }
+}
+
+/// A way to switch a chart to another symbol.
+enum SymbolSwitch: CaseIterable {
+    /// The controller's `symbol`.
+    case controller
+    /// Vela's symbol search, which sets the symbol of its chart cell.
+    case symbolSearch
 }
 
 /// Every phase a controller has been in since the log began, in order.
