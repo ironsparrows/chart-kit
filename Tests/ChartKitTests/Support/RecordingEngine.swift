@@ -28,6 +28,9 @@ final class RecordingEngine: ChartEngine {
     var performError: ChartError?
     weak var controller: ChartController?
     private var emitted = 0
+    /// While true, `perform` records its command and then waits for `release()`.
+    var isHolding = false
+    private var held: CheckedContinuation<Void, Never>?
 
     init() {
         (events, continuation) = AsyncStream.makeStream()
@@ -50,6 +53,7 @@ final class RecordingEngine: ChartEngine {
 
     func perform(_ command: EngineCommand) async throws(ChartError) -> EngineReply {
         commands.append(command)
+        if isHolding { await withCheckedContinuation { held = $0 } }
         if let performError { throw performError }
         return replies.isEmpty ? .none : replies.removeFirst()
     }
@@ -57,6 +61,13 @@ final class RecordingEngine: ChartEngine {
     func emit(_ event: EngineEvent) {
         emitted += 1
         continuation.yield(event)
+    }
+
+    /// Lets a held command finish and stops holding.
+    func release() {
+        isHolding = false
+        held?.resume()
+        held = nil
     }
 
     func clearCommands() {

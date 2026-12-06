@@ -9,14 +9,23 @@ public struct VisibleRangePreset: Hashable, Sendable {
         self.rawValue = rawValue
     }
 
+    /// The last day.
     public static let oneDay = VisibleRangePreset("1D")
+    /// The last week.
     public static let oneWeek = VisibleRangePreset("1W")
+    /// The last month.
     public static let oneMonth = VisibleRangePreset("1M")
+    /// The last three months.
     public static let threeMonths = VisibleRangePreset("3M")
+    /// The last six months.
     public static let sixMonths = VisibleRangePreset("6M")
+    /// The last year.
     public static let oneYear = VisibleRangePreset("1Y")
+    /// The last five years.
     public static let fiveYears = VisibleRangePreset("5Y")
+    /// From the start of the year.
     public static let yearToDate = VisibleRangePreset("YTD")
+    /// Every loaded bar.
     public static let all = VisibleRangePreset("ALL")
 }
 
@@ -24,9 +33,6 @@ public struct VisibleRangePreset: Hashable, Sendable {
 @MainActor
 public struct ChartViewport {
     let controller: ChartController
-
-    /// The time span on screen, once bars are loaded.
-    public var visibleRange: DateInterval? { controller.visibleRange }
 
     /// Brings `range` into view.
     public func show(_ range: DateInterval) async throws(ChartError) {

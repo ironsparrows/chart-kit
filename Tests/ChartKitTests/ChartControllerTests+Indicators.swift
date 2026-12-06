@@ -54,14 +54,34 @@ extension ChartControllerTests {
             await #expect(throws: ChartError.self) { try await controller.indicators.add(.vwap) }
         }
 
-        @Test func `a command waits for queued commands`() async throws {
+        @Test func `a reply waits for earlier commands and arrives in order`() async throws {
             let (controller, engine) = await ChartControllerTests.started()
+            engine.isHolding = true
             controller.timeframe = .oneDay
-            try await controller.indicators.remove("a")
+            while engine.commands.isEmpty { await Task.yield() }
+            engine.replies = [.none, .id("native-3")]
+            let add = Task { try await controller.indicators.add(.vwap) }
+            while controller.pendingCommands < 2 { await Task.yield() }
+            #expect(engine.commands == [.setMarket("BINANCE:BTCUSDT", .oneDay, force: false)])
+            engine.release()
+            #expect(try await add.value == "native-3")
             #expect(
                 engine.commands == [
-                    .setMarket("BINANCE:BTCUSDT", .oneDay, force: false), .removeIndicator("a"),
+                    .setMarket("BINANCE:BTCUSDT", .oneDay, force: false), .addIndicator(.vwap),
                 ])
+        }
+
+        @Test func `a reload while a reply is awaited throws instead of hanging`() async throws {
+            let (controller, engine) = await ChartControllerTests.started()
+            engine.isHolding = true
+            let running = Task { try await controller.indicators.add(.vwap) }
+            while engine.commands.isEmpty { await Task.yield() }
+            let queued = Task { try await controller.indicators.add(.volume) }
+            while controller.pendingCommands < 2 { await Task.yield() }
+            await controller.reload()
+            engine.release()
+            await #expect(throws: ChartError.self) { try await running.value }
+            await #expect(throws: ChartError.self) { try await queued.value }
         }
     }
 }

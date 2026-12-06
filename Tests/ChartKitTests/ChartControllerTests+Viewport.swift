@@ -29,7 +29,7 @@ extension ChartControllerTests {
             let range = DateInterval(start: Date(timeIntervalSince1970: 0), duration: 60)
             engine.emit(.visibleRangeChanged(range))
             await engine.settle()
-            #expect(controller.viewport.visibleRange == range)
+            #expect(controller.visibleRange == range)
         }
     }
 }

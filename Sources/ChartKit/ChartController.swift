@@ -1,5 +1,5 @@
 import ChartKitCore
-import Foundation
+public import Foundation
 public import Observation
 import OSLog
 
@@ -36,14 +36,16 @@ public final class ChartController {
     public var drawings: ChartDrawings { ChartDrawings(controller: self) }
     /// The chart's panes.
     public var panes: ChartPanes { ChartPanes(controller: self) }
-    /// The time span on screen.
+    /// The chart's visible time span, once bars are loaded.
+    public private(set) var visibleRange: DateInterval?
+
+    /// The chart's scroll and zoom.
     public var viewport: ChartViewport { ChartViewport(controller: self) }
 
     private(set) var indicatorList: [Indicator] = []
     private(set) var drawingList: [Drawing] = []
     private(set) var activeDrawingTool: DrawingTool?
     private(set) var paneList: [Pane] = []
-    private(set) var visibleRange: DateInterval?
 
     let engine: any ChartEngine
 
@@ -58,8 +60,10 @@ public final class ChartController {
     /// How long the chart waits after the last state change before saving.
     @ObservationIgnored var saveDelay: Duration = .seconds(1)
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
-    @ObservationIgnored private var commands: AsyncStream<EngineCommand>
-    @ObservationIgnored private var commandContinuation: AsyncStream<EngineCommand>.Continuation
+    @ObservationIgnored private var commands: AsyncStream<QueuedCommand>
+    @ObservationIgnored private var commandContinuation: AsyncStream<QueuedCommand>.Continuation
+    @ObservationIgnored private var waiters: [Int: CheckedContinuation<Result<EngineReply, ChartError>, Never>] = [:]
+    @ObservationIgnored private var nextWaiterID = 0
     @ObservationIgnored private var queueGeneration = 0
     @ObservationIgnored private let logger = Logger(subsystem: "ChartKit", category: "controller")
 
@@ -180,15 +184,14 @@ public final class ChartController {
         let generation = queueGeneration
         let engine = engine
         tasks.append(Task { [weak self] in
-            for await command in commands {
-                let failure: ChartError?
+            for await queued in commands {
+                let result: Result<EngineReply, ChartError>
                 do throws(ChartError) {
-                    _ = try await engine.perform(command)
-                    failure = nil
+                    result = .success(try await engine.perform(queued.command))
                 } catch {
-                    failure = error
+                    result = .failure(error)
                 }
-                self?.finish(command, failure: failure, generation: generation)
+                self?.finish(queued, result: result, generation: generation)
             }
         })
         isRunning = true
@@ -262,7 +265,7 @@ public final class ChartController {
         send(.setMarket(symbol, timeframe, force: false))
     }
 
-    /// Runs `command` once earlier queued commands have finished, ignoring its reply.
+    /// Runs `command` after the commands queued before it and returns its reply.
     func perform(_ command: EngineCommand) async throws(ChartError) {
         _ = try await run(command)
     }
@@ -278,12 +281,18 @@ public final class ChartController {
         return value
     }
 
+    /// Queues `command` behind earlier ones and waits for the drain task to deliver its reply.
     private func run(_ command: EngineCommand) async throws(ChartError) -> EngineReply {
-        guard isRunning else {
+        guard isStarted else {
             throw ChartError(code: .notStarted, message: "The chart has not started.")
         }
-        while pendingCommands > 0 { await Task.yield() }
-        return try await engine.perform(command)
+        let id = nextWaiterID
+        nextWaiterID += 1
+        let result = await withCheckedContinuation { continuation in
+            waiters[id] = continuation
+            enqueue(command, waiter: id)
+        }
+        return try result.get()
     }
 
     private func send(_ command: EngineCommand) {
@@ -291,13 +300,21 @@ public final class ChartController {
         enqueue(command)
     }
 
-    private func enqueue(_ command: EngineCommand) {
+    private func enqueue(_ command: EngineCommand, waiter: Int? = nil) {
         pendingCommands += 1
-        commandContinuation.yield(command)
+        commandContinuation.yield(QueuedCommand(command: command, waiter: waiter))
     }
 
     /// Drops queued commands: a new start sends the current state in its setup instead.
+    /// Callers still waiting for a reply get an error.
     private func resetQueue() {
+        let abandoned = waiters
+        waiters = [:]
+        for continuation in abandoned.values {
+            continuation.resume(
+                returning: .failure(
+                    ChartError(code: .engine, message: "The chart restarted before the command ran.")))
+        }
         commandContinuation.finish()
         (commands, commandContinuation) = AsyncStream.makeStream()
         queueGeneration += 1
@@ -308,13 +325,14 @@ public final class ChartController {
         if case .failed = phase { true } else { false }
     }
 
-    private func finish(_ command: EngineCommand, failure: ChartError?, generation: Int) {
+    private func finish(_ queued: QueuedCommand, result: Result<EngineReply, ChartError>, generation: Int) {
         if generation == queueGeneration { pendingCommands -= 1 }
-        guard let failure else { return }
+        if let id = queued.waiter { waiters.removeValue(forKey: id)?.resume(returning: result) }
+        guard case .failure(let failure) = result else { return }
         if failure.code == .webContentFailed {
             phase = .failed(failure)
-        } else {
-            logger.error("\(String(describing: command)) failed: \(failure.message)")
+        } else if queued.waiter == nil {
+            logger.error("\(String(describing: queued.command)) failed: \(failure.message)")
         }
     }
 
@@ -348,4 +366,10 @@ public final class ChartController {
         case .visibleRangeChanged(let range): visibleRange = range
         }
     }
+}
+
+/// A command in the queue, with the caller waiting for its reply if there is one.
+private struct QueuedCommand: Sendable {
+    let command: EngineCommand
+    let waiter: Int?
 }

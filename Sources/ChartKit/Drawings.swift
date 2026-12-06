@@ -2,7 +2,9 @@ public import Foundation
 
 /// A point on the chart in time and price.
 public struct ChartPoint: Hashable, Sendable, Codable {
+    /// When the point sits.
     public var time: Date
+    /// The price the point sits at.
     public var price: Double
 
     /// Creates a point at `time` and `price`.
@@ -27,20 +29,35 @@ public struct DrawingTool: Hashable, Sendable, RawRepresentable, ExpressibleBySt
         rawValue = value
     }
 
+    /// A line through two points.
     public static let trendLine: DrawingTool = "trendline"
+    /// A line from a point through another, extending one way.
     public static let ray: DrawingTool = "ray"
+    /// A line through two points, extending both ways.
     public static let extendedLine: DrawingTool = "extendedline"
+    /// A horizontal line at a price.
     public static let horizontalLine: DrawingTool = "hline"
+    /// A vertical line at a time.
     public static let verticalLine: DrawingTool = "vline"
+    /// A rectangle between two corners.
     public static let rectangle: DrawingTool = "box"
+    /// An ellipse inside two corners.
     public static let ellipse: DrawingTool = "ellipse"
+    /// An arrow between two points.
     public static let arrow: DrawingTool = "arrow"
+    /// A path through several points.
     public static let polyline: DrawingTool = "polyline"
+    /// A hand-drawn stroke.
     public static let freehand: DrawingTool = "freehand"
+    /// A text label.
     public static let text: DrawingTool = "text"
+    /// A text label with a pointer.
     public static let callout: DrawingTool = "callout"
+    /// Fibonacci retracement levels.
     public static let fibRetracement: DrawingTool = "fibretracement"
+    /// Fibonacci extension levels.
     public static let fibExtension: DrawingTool = "fibextension"
+    /// An entry, stop and target box; the drag direction picks long or short.
     public static let position: DrawingTool = "position"
 }
 
@@ -62,11 +79,17 @@ public struct Drawing: Identifiable, Hashable, Sendable {
         }
     }
 
+    /// The drawing's identifier.
     public let id: ID
+    /// The tool that made the drawing.
     public let tool: DrawingTool
+    /// The pane the drawing sits in.
     public let pane: Pane.ID
+    /// The points the drawing passes through.
     public let anchors: [ChartPoint]
+    /// Whether the drawing is protected from editing.
     public let isLocked: Bool
+    /// Whether the drawing is shown.
     public let isVisible: Bool
 }
 

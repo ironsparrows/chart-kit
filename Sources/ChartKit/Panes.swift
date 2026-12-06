@@ -35,8 +35,11 @@ public struct Pane: Identifiable, Hashable, Sendable {
         public static let study = Kind("study")
     }
 
+    /// The pane's identifier.
     public let id: ID
+    /// What the pane holds.
     public let kind: Kind
+    /// Whether the pane is folded to its header.
     public let isCollapsed: Bool
     /// The pane's share of the chart height, relative to the other panes.
     public let heightWeight: Double
@@ -46,7 +49,9 @@ public struct Pane: Identifiable, Hashable, Sendable {
 
 /// Which way `ChartPanes.move(_:_:)` shifts a pane.
 public enum PaneMoveDirection: Sendable {
+    /// Toward the top of the chart.
     case up
+    /// Toward the bottom of the chart.
     case down
 }
 
