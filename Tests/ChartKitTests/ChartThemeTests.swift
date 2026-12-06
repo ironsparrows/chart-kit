@@ -5,8 +5,8 @@ import Testing
 @Suite("Chart theme")
 struct ChartThemeTests {
     @Test func `automatic follows the appearance`() {
-        #expect(ChartTheme.automatic.resolved(isDark: true) == .builtIn("dark"))
-        #expect(ChartTheme.automatic.resolved(isDark: false) == .builtIn("light"))
+        #expect(ChartTheme.automatic.resolved(isDark: true) == .dark)
+        #expect(ChartTheme.automatic.resolved(isDark: false) == .light)
     }
 
     @Test func `a custom theme ignores the appearance`() {

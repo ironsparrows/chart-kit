@@ -215,7 +215,7 @@ extension VelaEngineTests {
     @Test func `the theme and scrolling reach Vela without an error`() async throws {
         let controller = try await readyChart()
         let engine = try #require(controller.engine as? VelaEngine)
-        #expect(try await engine.perform(.setTheme(.builtIn("light"))) == EngineReply.none)
+        #expect(try await engine.perform(.setTheme(.light)) == EngineReply.none)
         #expect(try await engine.perform(.scroll(bars: -20)) == EngineReply.none)
     }
 

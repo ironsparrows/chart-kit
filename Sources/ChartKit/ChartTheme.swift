@@ -129,17 +129,20 @@ public struct ChartTheme: Hashable, Sendable {
 
     /// What the chart is given to draw.
     enum Resolved: Equatable, Sendable {
-        /// A theme the chart ships, by name.
-        case builtIn(String)
+        /// The chart's built-in dark theme.
+        case dark
+        /// The chart's built-in light theme.
+        case light
+        /// The chart drawn with these colors.
         case custom(Colors)
     }
 
     /// Settles the theme for the current appearance.
     func resolved(isDark: Bool) -> Resolved {
         switch storage {
-        case .dark: .builtIn("dark")
-        case .light: .builtIn("light")
-        case .automatic: .builtIn(isDark ? "dark" : "light")
+        case .dark: .dark
+        case .light: .light
+        case .automatic: isDark ? .dark : .light
         case .custom(let colors): .custom(colors)
         }
     }

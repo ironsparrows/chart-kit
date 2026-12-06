@@ -57,15 +57,14 @@ public final class ChartController {
     @ObservationIgnored private let configuration: ChartConfiguration
     @ObservationIgnored private var isDark = false
     @ObservationIgnored private var isApplyingEngineEvent = false
-    @ObservationIgnored private var isStarted = false
+    /// Where the controller is in its life.
+    @ObservationIgnored private var lifecycle = Lifecycle.stopped(.awaitingReady)
     @ObservationIgnored private var lastSnapshot: ChartSnapshot?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
-    @ObservationIgnored private var hasSeededIndicators = false
     /// How long the chart waits after the last state change before saving.
     @ObservationIgnored var saveDelay: Duration = .seconds(1)
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
     @ObservationIgnored private var drainTask: Task<Void, Never>?
-    @ObservationIgnored private var isBooting = false
     @ObservationIgnored private var commands: AsyncStream<QueuedCommand>
     @ObservationIgnored private var commandContinuation: AsyncStream<QueuedCommand>.Continuation
     @ObservationIgnored private var waiters: [Int: CheckedContinuation<Result<EngineReply, ChartError>, Never>] = [:]
@@ -158,9 +157,8 @@ public final class ChartController {
     /// Starts the engine, restoring saved state from the configured store, and begins applying
     /// changes. Calling it again does nothing.
     public func start() async {
-        guard !isStarted else { return }
-        isStarted = true
-        isBooting = true
+        guard case .stopped(let initialIndicators) = lifecycle else { return }
+        lifecycle = .booting(initialIndicators)
         var loaded: ChartSnapshot?
         if let store = configuration.stateStore {
             do {
@@ -172,7 +170,7 @@ public final class ChartController {
             }
         }
         restoredFromStore = loaded != nil
-        hasSeededIndicators = loaded != nil
+        if loaded != nil { lifecycle.initialIndicators = .settled }
         await boot(snapshot: loaded)
     }
 
@@ -185,12 +183,15 @@ public final class ChartController {
     /// Restarts the engine from a fresh snapshot of the running chart, or the last one saved, and
     /// loads the current market again. Does nothing while the chart is starting.
     public func reload() async {
-        guard (isStarted || isFailed), !isBooting else { return }
-        isBooting = true
-        // A busy queue could stall the restart, so only an idle engine is asked.
-        if isRunning, pendingCommands == 0, let fresh = try? await snapshot() { lastSnapshot = fresh }
-        isStarted = true
-        isRunning = false
+        let wasRunning: Bool
+        switch lifecycle {
+        case .running: wasRunning = true
+        case .stopped where isFailed: wasRunning = false
+        case .stopped, .booting: return
+        }
+        lifecycle = .booting(lifecycle.initialIndicators)
+        // A busy queue could stall the restart, so only an idle engine is asked. Its queue still drains meanwhile.
+        if wasRunning, pendingCommands == 0, let fresh = try? await snapshot() { lastSnapshot = fresh }
         drainTask?.cancel()
         drainTask = nil
         saveTask?.cancel()
@@ -220,8 +221,7 @@ public final class ChartController {
         } catch {
             phase = .failed(error)
             resetQueue()
-            isStarted = false
-            isBooting = false
+            lifecycle = .stopped(lifecycle.initialIndicators)
             return
         }
         let commands = commands
@@ -238,8 +238,7 @@ public final class ChartController {
                 self?.finish(queued, result: result, generation: generation)
             }
         }
-        isRunning = true
-        isBooting = false
+        lifecycle = .running(lifecycle.initialIndicators)
         seedInitialIndicatorsIfReady()
     }
 
@@ -300,9 +299,10 @@ public final class ChartController {
         }
     }
 
+    /// Adds `initialIndicators` once the engine runs and has been ready.
     private func seedInitialIndicatorsIfReady() {
-        guard isRunning, readySeen, !hasSeededIndicators else { return }
-        hasSeededIndicators = true
+        guard case .running(.due) = lifecycle else { return }
+        lifecycle = .running(.settled)
         for spec in configuration.initialIndicators { enqueue(.addIndicator(spec)) }
     }
 
@@ -314,9 +314,6 @@ public final class ChartController {
     }
 
     // MARK: - Commands
-
-    @ObservationIgnored private var isRunning = false
-    @ObservationIgnored private var readySeen = false
 
     private func marketDidChange() {
         send(.setMarket(symbol, timeframe, force: false))
@@ -340,7 +337,7 @@ public final class ChartController {
 
     /// Queues `command` behind earlier ones and waits for the drain task to deliver its reply.
     private func run(_ command: EngineCommand) async throws(ChartError) -> EngineReply {
-        guard isStarted else {
+        guard lifecycle.isStarted else {
             throw ChartError(code: .notStarted, message: "The chart has not started.")
         }
         let id = nextWaiterID
@@ -353,7 +350,7 @@ public final class ChartController {
     }
 
     private func send(_ command: EngineCommand) {
-        guard isStarted, !isApplyingEngineEvent else { return }
+        guard lifecycle.isStarted, !isApplyingEngineEvent else { return }
         enqueue(command)
     }
 
@@ -404,7 +401,7 @@ public final class ChartController {
         phase = phase.after(event)
         switch event {
         case .ready:
-            readySeen = true
+            if lifecycle.initialIndicators == .awaitingReady { lifecycle.initialIndicators = .due }
             seedInitialIndicatorsIfReady()
         case .loading, .loaded, .noData, .failed: break
         case .marketChanged(let symbol, let timeframe):
@@ -423,6 +420,46 @@ public final class ChartController {
         case .dataSourceFailed(let failure): failureBroadcast.yield(failure)
         }
     }
+}
+
+/// Where a `ChartController` is in its life, with where its initial indicators stand.
+private enum Lifecycle {
+    /// Not started, or its last start failed.
+    case stopped(InitialIndicators)
+    /// `start()` or `reload()` is starting the engine. Commands queue meanwhile.
+    case booting(InitialIndicators)
+    /// The engine runs and the queue drains.
+    case running(InitialIndicators)
+
+    /// Whether commands are taken: from the moment a start begins until one fails.
+    var isStarted: Bool {
+        if case .stopped = self { false } else { true }
+    }
+
+    var initialIndicators: InitialIndicators {
+        get {
+            switch self {
+            case .stopped(let indicators), .booting(let indicators), .running(let indicators): indicators
+            }
+        }
+        set {
+            switch self {
+            case .stopped: self = .stopped(newValue)
+            case .booting: self = .booting(newValue)
+            case .running: self = .running(newValue)
+            }
+        }
+    }
+}
+
+/// Where a controller's `ChartConfiguration.initialIndicators` stand.
+private enum InitialIndicators {
+    /// They go in once the engine reports `.ready`.
+    case awaitingReady
+    /// The engine reported `.ready` before it ran; they go in once it runs.
+    case due
+    /// They went in, or the chart restored saved state instead.
+    case settled
 }
 
 /// A command in the queue, with the caller waiting for its reply if there is one.

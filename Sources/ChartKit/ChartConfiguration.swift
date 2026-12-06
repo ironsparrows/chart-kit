@@ -64,18 +64,23 @@ public struct ChartConfiguration: Sendable {
 
     /// How the chart arranges its controls. New modes can be added without breaking `switch` statements.
     public struct LayoutMode: Hashable, Sendable {
-        private let rawValue: String
+        /// Every mode there is, so an engine can map each one in an exhaustive `switch`.
+        enum Name: Sendable {
+            case automatic, compact, regular
+        }
 
-        private init(_ rawValue: String) {
-            self.rawValue = rawValue
+        let name: Name
+
+        private init(_ name: Name) {
+            self.name = name
         }
 
         /// Choose from the available width.
-        public static let automatic = LayoutMode("automatic")
+        public static let automatic = LayoutMode(.automatic)
         /// Always use the compact arrangement.
-        public static let compact = LayoutMode("compact")
+        public static let compact = LayoutMode(.compact)
         /// Always use the regular arrangement.
-        public static let regular = LayoutMode("regular")
+        public static let regular = LayoutMode(.regular)
     }
 
     @MainActor

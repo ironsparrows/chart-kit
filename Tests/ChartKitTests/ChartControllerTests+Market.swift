@@ -95,7 +95,7 @@ extension ChartControllerTests {
             let (automatic, automaticEngine) = await ChartControllerTests.started()
             automatic.appearanceChanged(isDark: true)
             await automaticEngine.settle()
-            #expect(automaticEngine.commands == [.setTheme(.builtIn("dark"))])
+            #expect(automaticEngine.commands == [.setTheme(.dark)])
 
             let (fixed, fixedEngine) = await ChartControllerTests.started(theme: .light)
             fixed.appearanceChanged(isDark: true)
@@ -149,7 +149,7 @@ extension ChartControllerTests {
             engine.releaseStart()
             await starting.value
             await engine.settle()
-            #expect(engine.commands == [.setMarket("BINANCE:BTCUSDT", .fourHours, force: false), .setTheme(.builtIn("dark"))])
+            #expect(engine.commands == [.setMarket("BINANCE:BTCUSDT", .fourHours, force: false), .setTheme(.dark)])
         }
 
         @Test func `a failed start sets the phase and the next start retries`() async {

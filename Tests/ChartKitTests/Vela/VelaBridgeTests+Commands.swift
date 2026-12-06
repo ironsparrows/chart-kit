@@ -20,7 +20,7 @@ extension VelaBridgeTests {
             "setSeriesStyle(candles)": .setSeriesStyle(.candles),
             "setSeriesStyle(hollowCandles)": .setSeriesStyle(.hollowCandles),
             "setSeriesStyle(lineWithMarkers)": .setSeriesStyle(.lineWithMarkers),
-            "setTheme": .setTheme(.builtIn("light")),
+            "setTheme": .setTheme(.light),
             "indicatorCatalog": .indicatorCatalog,
             "addIndicator": .addIndicator(.named(.bollingerBands, inputs: inputs)),
             "updateIndicator": .updateIndicator("native-2", ["length": .int(21)]),
@@ -107,7 +107,7 @@ extension VelaBridgeTests {
     @Test func `a start with a snapshot carries its document`() throws {
         let document = JSONValue.object(["workspace": .object(["version": .number(1)]), "drawingsBySymbol": .object([:])])
         let setup = EngineSetup(
-            sources: [], symbol: "X", timeframe: .oneHour, seriesStyle: .candles, theme: .builtIn("dark"),
+            sources: [], symbol: "X", timeframe: .oneHour, seriesStyle: .candles, theme: .dark,
             configuration: ChartConfiguration(),
             snapshot: ChartSnapshot(engine: "vela", engineVersion: "0.11.1", document: document))
         let payload = try #require(
@@ -134,7 +134,7 @@ extension VelaBridgeTests {
     @Test func `only hollow candles start with a candle look`() throws {
         func start(_ style: SeriesStyle) throws -> [String: Any] {
             let setup = EngineSetup(
-                sources: [], symbol: "X", timeframe: .oneHour, seriesStyle: style, theme: .builtIn("dark"),
+                sources: [], symbol: "X", timeframe: .oneHour, seriesStyle: style, theme: .dark,
                 configuration: ChartConfiguration(), snapshot: nil)
             return try #require(
                 JSONSerialization.jsonObject(with: Data(VelaBridge.startJSON(setup, session: 1, debug: false).utf8)) as? [String: Any])

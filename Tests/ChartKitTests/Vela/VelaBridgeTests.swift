@@ -191,7 +191,7 @@ struct VelaBridgeTests {
     @Test func `the start payload carries the workspace options`() throws {
         let setup = EngineSetup(
             sources: [MemorySource(name: "mem")], symbol: "MEM:DEMO", timeframe: .oneHour, seriesStyle: .heikinAshi,
-            theme: .builtIn("dark"),
+            theme: .dark,
             configuration: ChartConfiguration(
                 layoutMode: .compact, timeframes: [.oneMinute, .oneHour, .oneDay], locale: Locale(identifier: "el_GR"),
                 timeZone: TimeZone(identifier: "Europe/Athens")!),

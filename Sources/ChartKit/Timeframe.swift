@@ -45,26 +45,52 @@ public struct Timeframe: Hashable, Sendable, Codable {
 
     /// The calendar-free unit of a `Timeframe`. Encodes as its `name`.
     public struct Unit: Hashable, Sendable, Codable {
-        /// The unit label, such as `"minute"`.
-        public let name: String
-        let seconds: Int64
-        /// The suffix of a timeframe's short form, such as `"m"` for minutes and `"mo"` for months.
-        let abbreviation: String
+        /// Every unit there is, so code can map each one in an exhaustive `switch`.
+        enum Kind: String, Sendable {
+            case second, minute, hour, day, week, month
+        }
 
-        private init(_ name: String, seconds: Int64, abbreviation: String) {
-            self.name = name
-            self.seconds = seconds
-            self.abbreviation = abbreviation
+        let kind: Kind
+
+        private init(_ kind: Kind) {
+            self.kind = kind
+        }
+
+        /// The unit label, such as `"minute"`.
+        public var name: String { kind.rawValue }
+
+        /// The span of one unit in seconds; a month counts as 30 days.
+        var seconds: Int64 {
+            switch kind {
+            case .second: 1
+            case .minute: 60
+            case .hour: 3_600
+            case .day: 86_400
+            case .week: 604_800
+            case .month: 2_592_000
+            }
+        }
+
+        /// The suffix of a timeframe's short form, such as `"m"` for minutes and `"mo"` for months.
+        var abbreviation: String {
+            switch kind {
+            case .second: "s"
+            case .minute: "m"
+            case .hour: "h"
+            case .day: "D"
+            case .week: "W"
+            case .month: "mo"
+            }
         }
 
         /// Throws `DecodingError` for a name that is not a known unit.
         public init(from decoder: any Decoder) throws {
             let name = try decoder.singleValueContainer().decode(String.self)
-            guard let unit = Unit.known.first(where: { $0.name == name }) else {
+            guard let kind = Kind(rawValue: name) else {
                 throw DecodingError.dataCorrupted(
                     .init(codingPath: decoder.codingPath, debugDescription: "Unknown timeframe unit \(name)."))
             }
-            self = unit
+            self.init(kind)
         }
 
         /// Encodes as its bare `name` string.
@@ -73,20 +99,18 @@ public struct Timeframe: Hashable, Sendable, Codable {
             try container.encode(name)
         }
 
-        private static let known = [second, minute, hour, day, week, month]
-
         /// One second.
-        public static let second = Unit("second", seconds: 1, abbreviation: "s")
+        public static let second = Unit(.second)
         /// One minute.
-        public static let minute = Unit("minute", seconds: 60, abbreviation: "m")
+        public static let minute = Unit(.minute)
         /// One hour.
-        public static let hour = Unit("hour", seconds: 3_600, abbreviation: "h")
+        public static let hour = Unit(.hour)
         /// One day.
-        public static let day = Unit("day", seconds: 86_400, abbreviation: "D")
+        public static let day = Unit(.day)
         /// One week.
-        public static let week = Unit("week", seconds: 604_800, abbreviation: "W")
+        public static let week = Unit(.week)
         /// One month.
-        public static let month = Unit("month", seconds: 2_592_000, abbreviation: "mo")
+        public static let month = Unit(.month)
     }
 
     // MARK: - Factories

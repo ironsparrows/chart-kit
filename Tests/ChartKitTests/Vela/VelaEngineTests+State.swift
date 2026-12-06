@@ -71,7 +71,7 @@ extension VelaEngineTests {
         try await engine.start(
             EngineSetup(
                 sources: [source], symbol: "MEM:A", timeframe: .oneHour, seriesStyle: .candles,
-                theme: .builtIn("light"), configuration: .init(), snapshot: snapshot))
+                theme: .light, configuration: .init(), snapshot: snapshot))
         try await until { source.requests.count == 1 }
         #expect(source.requests.first?.symbol == "MEM:B")
         #expect(log.readyCount == 0)
@@ -185,7 +185,7 @@ extension VelaEngineTests {
         let log = EventLog(engine.events)
         let setup = EngineSetup(
             sources: [MemorySource(name: "mem", bars: .hourly(count: 300))], symbol: "MEM:DEMO", timeframe: .oneHour,
-            seriesStyle: .candles, theme: .builtIn("light"), configuration: .init(), snapshot: nil)
+            seriesStyle: .candles, theme: .light, configuration: .init(), snapshot: nil)
         try await engine.start(setup)
         try await until { log.readyCount == 1 }
 
@@ -207,7 +207,7 @@ extension VelaEngineTests {
         let log = EventLog(engine.events)
         let setup = EngineSetup(
             sources: [MemorySource(name: "mem", bars: .hourly(count: 300))], symbol: "MEM:DEMO", timeframe: .oneHour,
-            seriesStyle: .candles, theme: .builtIn("light"), configuration: .init(), snapshot: nil)
+            seriesStyle: .candles, theme: .light, configuration: .init(), snapshot: nil)
         try await engine.start(setup)
         try await until { log.readyCount == 1 }
 

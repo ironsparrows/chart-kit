@@ -64,12 +64,12 @@ enum VelaBridge {
     }
 
     /// Decodes the body of a page message of `kind`.
-    private static func decodeInbound(kind: String, from data: Data) throws -> Inbound {
+    private static func decodeInbound(kind: Envelope.Kind, from data: Data) throws -> Inbound {
         let decoder = JSONDecoder()
         func decode<Message: Decodable>(_: Message.Type) throws -> Message { try decoder.decode(Message.self, from: data) }
 
         switch kind {
-        case "bars":
+        case .bars:
             let message = try decode(BarsMessage.self)
             let range = BarRequest.Range(
                 from: message.from.map(Date.init(velaTime:)), to: message.to.map(Date.init(velaTime:)), limit: message.limit)
@@ -77,40 +77,40 @@ enum VelaBridge {
                 BarRequest(
                     symbol: Symbol(message.ticker, source: message.source),
                     timeframe: try parse(message.timeframe), range: range))
-        case "symbols":
+        case .symbols:
             return .symbols(source: try decode(SymbolsMessage.self).source)
-        case "symbolInfo":
+        case .symbolInfo:
             let message = try decode(SymbolInfoMessage.self)
             return .symbolInfo(Symbol(message.ticker, source: message.source))
-        case "subscribe":
+        case .subscribe:
             let message = try decode(SubscribeMessage.self)
             return .subscribe(
                 id: message.id, symbol: Symbol(message.ticker, source: message.source),
                 timeframe: try parse(message.timeframe))
-        case "unsubscribe":
+        case .unsubscribe:
             return .unsubscribe(id: try decode(UnsubscribeMessage.self).id)
-        case "load:start":
+        case .loadStart:
             return .loadStarted
-        case "load:end":
+        case .loadEnd:
             let message = try decode(LoadEndMessage.self)
             return .loadEnded(Symbol(parsing: message.symbol), try parse(message.timeframe), barCount: message.bars)
-        case "ready":
+        case .ready:
             return .ready
-        case "market:changed":
+        case .marketChanged:
             let message = try decode(MarketChangedMessage.self)
             return .marketChanged(Symbol(parsing: message.symbol), try parse(message.timeframe))
-        case "priceStyle:change":
+        case .priceStyleChange:
             let message = try decode(PriceStyleMessage.self)
             guard let priceStyle = VelaPriceStyle(rawValue: message.to) else {
                 throw corrupted("Unknown price style \(message.to).")
             }
             return .seriesStyleChanged(VelaSeriesStyle(priceStyle: priceStyle, candles: message.candles).seriesStyle)
-        case "viewport:changed":
+        case .viewportChanged:
             let message = try decode(ViewportMessage.self)
             guard let from = message.from, let to = message.to else { return .visibleRangeChanged(nil) }
             guard from <= to else { throw corrupted("The visible range ends before it starts.") }
             return .visibleRangeChanged(DateInterval(start: Date(velaTime: from), end: Date(velaTime: to)))
-        case "crosshair":
+        case .crosshair:
             let message = try decode(CrosshairMessage.self)
             guard let time = message.time, let price = message.price else { return .crosshair(nil) }
             let bar = message.ohlc.map {
@@ -122,29 +122,29 @@ enum VelaBridge {
                 Crosshair(
                     time: Date(velaTime: time), price: price, pane: message.paneId.map(Pane.ID.init(rawValue:)), bar: bar,
                     values: (message.values ?? [:]).compactMapValues { $0 }))
-        case "tap":
+        case .tap:
             let message = try decode(TapMessage.self)
             return .tap(
                 ChartTap(
                     time: message.time.map(Date.init(velaTime:)), price: message.price,
                     pane: message.paneId.map(Pane.ID.init(rawValue:))))
-        case "indicators":
+        case .indicators:
             return .indicatorsChanged(try decode(IndicatorsMessage.self).indicators.map(\.indicator))
-        case "drawings":
+        case .drawings:
             return .drawingsChanged(try decode(DrawingsMessage.self).drawings.map(\.drawing))
-        case "panes":
+        case .panes:
             return .panesChanged(try decode(PanesMessage.self).panes.map(\.pane))
-        case "drawingTool":
+        case .drawingTool:
             return .drawingToolChanged(try decode(DrawingToolMessage.self).tool.map(DrawingTool.init(rawValue:)))
-        case "jsError":
+        case .jsError:
             return .scriptError(try decode(ScriptErrorMessage.self).message)
-        case "state:changed":
+        case .stateChanged:
             return .stateChanged(ChartSnapshot(velaDocument: try decode(StateMessage.self).document))
-        case "share":
+        case .share:
             let message = try decode(ShareMessage.self)
             return .share(
                 png: message.png, symbol: Symbol(parsing: message.symbol), timeframe: try parse(message.timeframe))
-        case "clipboard":
+        case .clipboard:
             let message = try decode(ClipboardMessage.self)
             switch message.action {
             case .read: return .readClipboard
@@ -152,8 +152,6 @@ enum VelaBridge {
                 guard let text = message.text else { throw corrupted("A clipboard write carries no text.") }
                 return .writeClipboard(text)
             }
-        default:
-            throw corrupted("Unknown message kind \(kind).")
         }
     }
 
@@ -163,10 +161,10 @@ enum VelaBridge {
     static func startJSON(_ setup: EngineSetup, session: Int, debug: Bool) -> String {
         let configuration = setup.configuration
         let layoutMode =
-            switch configuration.layoutMode {
+            switch configuration.layoutMode.name {
+            case .automatic: "auto"
             case .compact: "mobile"
             case .regular: "desktop"
-            default: "auto"
             }
         let style = VelaSeriesStyle(setup.seriesStyle)
         return encode(
@@ -362,14 +360,13 @@ enum VelaBridge {
 private extension Timeframe {
     /// Seconds end in `S`, minutes and hours are bare minutes, then `D`, `W` (a bare `W` for one week) and `M`.
     var velaValue: String {
-        switch unit {
+        switch unit.kind {
         case .second: "\(value)S"
         case .minute: "\(value)"
         case .hour: "\(value * 60)"
         case .day: "\(value)D"
         case .week: value == 1 ? "W" : "\(value)W"
         case .month: "\(value)M"
-        default: preconditionFailure("Timeframe has no unit beyond months.")
         }
     }
 
@@ -558,7 +555,21 @@ private extension Bar {
 // MARK: - Wire
 
 private struct Envelope: Decodable {
-    let kind: String
+    /// The kinds of message the page posts. An unknown kind fails to decode.
+    enum Kind: String, Decodable {
+        case bars, symbols, symbolInfo, subscribe, unsubscribe
+        case loadStart = "load:start"
+        case loadEnd = "load:end"
+        case ready
+        case marketChanged = "market:changed"
+        case priceStyleChange = "priceStyle:change"
+        case viewportChanged = "viewport:changed"
+        case crosshair, tap, indicators, drawings, panes, drawingTool, jsError
+        case stateChanged = "state:changed"
+        case share, clipboard
+    }
+
+    let kind: Kind
     /// The id of the start whose page posted the message.
     let session: Int?
 }
@@ -812,8 +823,10 @@ private enum VelaTheme: Encodable {
 
     init(_ theme: ChartTheme.Resolved) {
         switch theme {
-        case .builtIn(let name):
-            self = .named(name)
+        case .dark:
+            self = .named("dark")
+        case .light:
+            self = .named("light")
         case .custom(let colors):
             self = .colors(
                 Colors(
