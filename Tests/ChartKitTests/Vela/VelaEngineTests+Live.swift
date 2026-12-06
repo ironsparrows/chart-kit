@@ -30,6 +30,7 @@ extension VelaEngineTests {
         await controller.start()
         try await until { controller.phase == .ready && source.openLiveSymbols == ["MEM:START"] }
         let engine = try #require(controller.engine as? VelaEngine)
+        var failures = controller.dataSourceErrors().makeAsyncIterator()
 
         controller.symbol = "MEM:A"
         controller.symbol = "MEM:B"
@@ -38,19 +39,16 @@ extension VelaEngineTests {
             controller.phase == .ready && source.openLiveSymbols == ["MEM:C"] && engine.liveBars.activeIDs.count == 1
         }
 
-        let forming = history[199].time
-        for (symbol, close) in [("MEM:START", 555.0), ("MEM:A", 777), ("MEM:B", 888)] {
-            source.liveContinuation(for: Symbol(parsing: symbol))?.yield(
-                Bar(time: forming, open: 149, high: 900, low: 147, close: close, volume: 1))
-        }
-        // Several frames pass; a bar from a closed stream would reach the chart in one.
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(try await engine.debugLastBar() == history[199])
-
-        let live = Bar(time: forming, open: 149, high: 151, low: 100, close: 103, volume: 2)
+        let live = Bar(time: history[199].time, open: 149, high: 151, low: 100, close: 103, volume: 2)
         source.liveContinuation(for: "MEM:C")?.yield(live)
         try await lastBar(of: engine, becomes: live)
         #expect(engine.liveBars.activeIDs.count == 1)
+
+        // Closing the START, A and B streams reported nothing, so this is the first failure delivered.
+        source.liveContinuation(for: "MEM:C")?.finish(throwing: URLError(.badServerResponse))
+        let failure = try #require(await failures.next())
+        #expect(failure.symbol == "MEM:C")
+        #expect((failure.error as? URLError)?.code == .badServerResponse)
     }
 
     @Test func `releasing the controller cancels live subscriptions`() async throws {

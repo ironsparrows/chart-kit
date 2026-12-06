@@ -66,6 +66,43 @@ import Testing
         try await until { source.liveTerminations == 1 }
     }
 
+    @Test func `a replaced subscription's bars are dropped`() async throws {
+        let live = liveBars()
+        subscribe(live, id: 1, symbol: "MEM:A")
+        try await until { source.liveSymbols.count == 1 }
+
+        source.liveContinuation(for: "MEM:A")?.yield(bar(close: 101))
+        source.liveContinuation(for: "MEM:A")?.yield(bar(close: 102, hours: 1))
+        subscribe(live, id: 1, symbol: "MEM:B")
+        try await until { source.liveSymbols.count == 2 }
+        let b = bar(close: 201, hours: 2)
+        source.liveContinuation(for: "MEM:B")?.yield(b)
+        try await until { live.pendingBars[1]?.contains(b) == true }
+
+        clock.tick()
+        try await until { !pushes.values.isEmpty }
+        #expect(pushes.values == [[Batch(id: 1, bars: [b])]])
+    }
+
+    @Test func `unsubscribing drops waiting bars and reports nothing`() async throws {
+        let live = liveBars()
+        subscribe(live, id: 1)
+        try await until { source.liveContinuation != nil }
+        let waiting = bar(close: 101)
+        source.liveContinuation?.yield(waiting)
+        try await until { live.pendingBars[1] == [waiting] }
+
+        live.unsubscribe(id: 1)
+        #expect(live.pendingBars.isEmpty)
+        try await until { source.liveTerminations == 1 }
+        await Task.yield()
+        clock.tick()
+        await Task.yield()
+
+        #expect(pushes.values.isEmpty)
+        #expect(failures.values.isEmpty)
+    }
+
     @Test func `cancelling all subscriptions ends every stream`() async throws {
         let live = liveBars()
         subscribe(live, id: 1, symbol: "MEM:A")
