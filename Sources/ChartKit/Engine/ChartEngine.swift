@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -70,6 +71,7 @@ enum EngineCommand: Sendable, Equatable {
     case scrollToLatest
     case snapshot
     case restore(ChartSnapshot)
+    case screenshot
 }
 
 /// An engine's answer to a command.
@@ -78,6 +80,7 @@ enum EngineReply: Sendable, Equatable {
     case id(String)
     case catalog([IndicatorDescriptor])
     case snapshot(ChartSnapshot)
+    case image(CGImage)
 }
 
 /// Something the engine reports to the controller.

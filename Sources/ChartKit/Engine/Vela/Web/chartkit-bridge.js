@@ -89,6 +89,10 @@
       async getSymbolInfo(ticker) {
         return unwrap(await post({ kind: 'symbolInfo', source: name, ticker })).info;
       },
+      // Swift lists each symbol with the `chartkit://icons/<hash>` address of its icon, if it has one.
+      resolveSymbolIcon(symbol) {
+        return symbol.icon;
+      },
       subscribe(ticker, timeframe, onBar) {
         const id = nextSubscription++;
         const key = marketKey(name, ticker, timeframe);
@@ -384,6 +388,57 @@
     });
   }
 
+  // The chart as a PNG in base64, or null when it shows nothing.
+  function screenshotPNG() {
+    const url = workspace.screenshot();
+    return url === null ? null : url.slice(url.indexOf(',') + 1);
+  }
+
+  // Hands the chart's image to Swift to share, named after the market on show.
+  function shareScreenshot() {
+    const png = screenshotPNG();
+    if (png === null) return;
+    post({ kind: 'share', png, symbol: chart.market.symbol, timeframe: chart.market.timeframe });
+  }
+
+  // Marks clipboard text that holds copied drawings.
+  const drawingsOnClipboard = 'chartkit.drawings';
+
+  // The drawings clipboard text holds, or none for any other text.
+  function drawingsIn(text) {
+    try {
+      const value = JSON.parse(text);
+      return value?.kind === drawingsOnClipboard && Array.isArray(value.drawings) ? value.drawings : [];
+    } catch {
+      return [];
+    }
+  }
+
+  // Vela keeps copied drawings in its own memory; they go to the system clipboard instead, as text, and a paste
+  // reads them back from there. Vela's shortcuts and `chart.drawings` both copy and paste through its drawing
+  // controller, so its two methods are replaced on that instance.
+  function useSystemClipboard() {
+    const controller = chart.drawings.ctrl;
+    const copy = controller.copy.bind(controller);
+    const paste = controller.paste.bind(controller);
+    controller.copy = (ids) => {
+      const before = controller.clipboard;
+      copy(ids);
+      // Copying nothing leaves the clipboard alone.
+      if (controller.clipboard === before) return;
+      const text = JSON.stringify({ kind: drawingsOnClipboard, drawings: controller.clipboard });
+      post({ kind: 'clipboard', action: 'write', text });
+    };
+    // Vela's paste is synchronous and its callers ignore what it returns; this one pastes once Swift answers.
+    controller.paste = () => {
+      post({ kind: 'clipboard', action: 'read' }).then((reply) => {
+        controller.clipboard = drawingsIn(reply?.text);
+        paste();
+      });
+      return [];
+    };
+  }
+
   // Each operation takes the payload Swift sent and returns its reply, or nothing.
   const operations = {
     async setMarket({ symbol, timeframe, force }) {
@@ -397,6 +452,9 @@
     },
     restore({ document }) {
       applySnapshot(document);
+    },
+    screenshot() {
+      return { png: screenshotPNG() };
     },
     setTheme(operation) {
       theme = operation.theme;
@@ -522,6 +580,13 @@
     return { bar: row };
   }
 
+  // Clicks the topbar's screenshot button, as the user would.
+  function debugClickScreenshot() {
+    const button = document.querySelector('.vela-widget-screenshot');
+    if (button === null) throw new Error('The topbar has no screenshot button.');
+    button.click();
+  }
+
   window.chartkit = {
     post,
 
@@ -552,6 +617,10 @@
         },
       });
       chart = workspace.chart;
+      // Vela's screenshot button, its drawer entry and its shortcut all download through the workspace's
+      // `downloadScreenshot`, which a web view cannot save; the image goes to Swift's share instead.
+      workspace.downloadScreenshot = shareScreenshot;
+      useSystemClipboard();
       theme = options.theme;
       chart.drawings.setClearOnSymbolChange(true);
       drawingsSymbol = symbolKey(chart.market.symbol);
@@ -570,7 +639,7 @@
       endUnservedLoads();
       if (options.debug) {
         window.chartkit.debug = { workspace, subscriptions };
-        debugOperations = { debugLastBar };
+        debugOperations = { debugLastBar, debugClickScreenshot };
       }
       return null;
     },

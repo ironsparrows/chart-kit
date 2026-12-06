@@ -1,6 +1,11 @@
 import Foundation
 import OSLog
 import WebKit
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Runs Vela in a locked-down web view and answers its data requests from the app's sources.
 ///
@@ -39,6 +44,10 @@ final class VelaEngine: ChartEngine {
 
     private let continuation: AsyncStream<EngineEvent>.Continuation
     private let host: WebViewHost
+    /// Where the chart's copied drawings go, as text.
+    private let pasteboard: PlatformPasteboard
+    /// The symbol icons the page may load.
+    private let icons: IconCache
     private let logger = Logger(subsystem: "ChartKit", category: "vela")
     private var sources: [any MarketDataSource] = []
     private var openURL: (@MainActor @Sendable (URL) -> Void)?
@@ -56,10 +65,19 @@ final class VelaEngine: ChartEngine {
     private var sourceCalls: [Int: Task<(reply: String, failure: (any Error)?), Never>] = [:]
     private var nextSourceCall = 0
 
-    init() {
+    /// Creates an engine that copies drawings to `pasteboard` and serves symbol icons through `icons`, which by
+    /// default keeps them in the app's caches.
+    init(
+        pasteboard: PlatformPasteboard = .general,
+        icons: IconCache = IconCache(
+            directory: .cachesDirectory.appending(path: "ChartKit/Icons", directoryHint: .isDirectory))
+    ) {
         (events, continuation) = AsyncStream.makeStream()
+        self.pasteboard = pasteboard
+        self.icons = icons
         weak var engine: VelaEngine?
         host = WebViewHost(
+            icons: icons,
             onMessage: { message, reply in
                 guard let engine else { return reply(nil) }
                 engine.receive(message, reply: reply)
@@ -293,6 +311,14 @@ final class VelaEngine: ChartEngine {
         case .stateChanged(let snapshot):
             lastState = snapshot
             continuation.yield(.stateChanged)
+        case .share(let png, let name):
+            guard let image = VelaBridge.image(png: png) else {
+                logger.error("The chart's screenshot is not a PNG.")
+                break
+            }
+            continuation.yield(.share(ChartShareItem(image: image, suggestedName: name)))
+        case .readClipboard: return reply(VelaBridge.clipboardJSON(pasteboard.text))
+        case .writeClipboard(let text): pasteboard.text = text
         }
         reply(nil)
     }
@@ -342,9 +368,17 @@ final class VelaEngine: ChartEngine {
         continuation.yield(barCount == 0 && failedMarkets.contains(market) ? .noData : .loaded)
     }
 
+    /// Lists a source's symbols, with the `chartkit:` address of each icon, which registering it lets the page load.
     private func symbolsReply(from name: String) async -> String {
         guard let source = source(named: name) else { return unknownSource(name) }
-        let (reply, failure) = await answer { VelaBridge.symbolsJSON(try await source.symbols()) }
+        let (reply, failure) = await answer { [icons] in
+            let symbols = try await source.symbols()
+            var addresses: [URL: URL] = [:]
+            for url in Set(symbols.compactMap(\.iconURL)) {
+                addresses[url] = BundleSchemeHandler.iconURL(forHash: await icons.register(url))
+            }
+            return VelaBridge.symbolsJSON(symbols, icons: addresses)
+        }
         if let failure { logger.error("\(source.name, privacy: .public) symbols failed: \(String(describing: failure))") }
         return reply
     }
@@ -438,6 +472,11 @@ final class VelaEngine: ChartEngine {
         let reply = try await host.call(.perform, json: VelaBridge.debugLastBarJSON())
         return try VelaBridge.decodeDebugLastBar(reply ?? "")
     }
+
+    /// Clicks the screenshot button in the chart's topbar, as the user would.
+    func debugClickScreenshotButton() async throws(ChartError) {
+        _ = try await host.call(.perform, json: VelaBridge.debugClickScreenshotJSON())
+    }
     #endif
 
     private static var isDebug: Bool {
@@ -446,6 +485,35 @@ final class VelaEngine: ChartEngine {
         #else
         false
         #endif
+    }
+}
+
+// MARK: - Pasteboard
+
+#if canImport(UIKit)
+typealias PlatformPasteboard = UIPasteboard
+#elseif canImport(AppKit)
+typealias PlatformPasteboard = NSPasteboard
+#endif
+
+extension PlatformPasteboard {
+    /// The text on the pasteboard, `nil` when it holds none. Setting it replaces everything on the pasteboard.
+    var text: String? {
+        get {
+            #if canImport(UIKit)
+            string
+            #else
+            string(forType: .string)
+            #endif
+        }
+        set {
+            #if canImport(UIKit)
+            string = newValue
+            #else
+            clearContents()
+            if let newValue { setString(newValue, forType: .string) }
+            #endif
+        }
     }
 }
 

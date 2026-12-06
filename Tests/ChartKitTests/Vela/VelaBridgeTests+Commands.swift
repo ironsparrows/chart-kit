@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import InlineSnapshotTesting
 import Testing
@@ -47,6 +48,7 @@ extension VelaBridgeTests {
             "scrollToLatest": .scrollToLatest,
             "snapshot": .snapshot,
             "restore": .restore(snapshot),
+            "screenshot": .screenshot,
         ]
         let payloads = try commands.sorted { $0.key < $1.key }.map { "\($0.key): \(try VelaBridge.performJSON($0.value))" }
         assertInlineSnapshot(of: payloads.joined(separator: "\n"), as: .lines) {
@@ -66,6 +68,7 @@ extension VelaBridgeTests {
             removeIndicator: {"id":"native-2","op":"removeIndicator"}
             removePane: {"id":"pane-native-2","op":"removePane"}
             restore: {"document":{"drawingsBySymbol":{},"workspace":{"version":1}},"op":"restore"}
+            screenshot: {"op":"screenshot"}
             scroll: {"bars":-20,"op":"scroll"}
             scrollToLatest: {"op":"scrollToLatest"}
             setDrawingLocked: {"id":"dw-1","locked":true,"op":"setDrawingLocked"}
@@ -253,6 +256,18 @@ extension VelaBridgeTests {
                         ]),
                     IndicatorDescriptor(kind: .volume, title: "Volume", allowsMultiple: false, isBeta: true, inputs: []),
                 ]))
+    }
+
+    @Test func `a screenshot reply becomes the image its PNG holds`() throws {
+        let png = Data.onePixelPNG.base64EncodedString()
+        let reply = try VelaBridge.decodeReply(#"{"png":"\#(png)"}"#, to: .screenshot)
+        guard case .image(let image) = reply else {
+            Issue.record("Expected an image, got \(reply)")
+            return
+        }
+        #expect(image.width == 1 && image.height == 1)
+        #expect(throws: (any Error).self) { try VelaBridge.decodeReply(#"{"png":null}"#, to: .screenshot) }
+        #expect(throws: (any Error).self) { try VelaBridge.decodeReply(#"{"png":"AAE="}"#, to: .screenshot) }
     }
 
     @Test func `an add replies with the new id and other commands with nothing`() throws {

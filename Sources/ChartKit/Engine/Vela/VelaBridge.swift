@@ -1,4 +1,7 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Translates between ChartKit's values and the JSON the chart page sends and receives.
 ///
@@ -42,6 +45,12 @@ enum VelaBridge {
         case scriptError(String)
         /// The chart's state changed; the snapshot holds it.
         case stateChanged(ChartSnapshot)
+        /// The user asked to share the chart: a PNG of it, and a file name without extension for it.
+        case share(png: Data, suggestedName: String)
+        /// The chart pastes the text on the system clipboard.
+        case readClipboard
+        /// The chart copies text to the system clipboard.
+        case writeClipboard(String)
     }
 
     // MARK: - From the page
@@ -131,6 +140,18 @@ enum VelaBridge {
             return .scriptError(try decode(ScriptErrorMessage.self).message)
         case "state:changed":
             return .stateChanged(ChartSnapshot(velaDocument: try decode(StateMessage.self).document))
+        case "share":
+            let message = try decode(ShareMessage.self)
+            let timeframe = try parse(message.timeframe)
+            return .share(png: message.png, suggestedName: "\(Symbol(parsing: message.symbol).ticker) \(timeframe.velaValue)")
+        case "clipboard":
+            let message = try decode(ClipboardMessage.self)
+            switch message.action {
+            case .read: return .readClipboard
+            case .write:
+                guard let text = message.text else { throw corrupted("A clipboard write carries no text.") }
+                return .writeClipboard(text)
+            }
         default:
             throw corrupted("Unknown message kind \(kind).")
         }
@@ -182,6 +203,10 @@ enum VelaBridge {
         case .id: return .id(try decode(AddReply.self).id)
         case .catalog: return .catalog(try decode(CatalogReply.self).indicators.map(\.descriptor))
         case .snapshot: return .snapshot(ChartSnapshot(velaDocument: try decode(SnapshotReply.self).document))
+        case .image:
+            guard let png = try decode(ScreenshotReply.self).png else { throw corrupted("The chart has nothing to show.") }
+            guard let image = image(png: png) else { throw corrupted("The chart's screenshot is not a PNG.") }
+            return .image(image)
         #if DEBUG
         case .bar: preconditionFailure("No command runs \(Operation.Op.debugLastBar.rawValue).")
         #endif
@@ -213,11 +238,29 @@ enum VelaBridge {
         encode(ErrorReply(error: message))
     }
 
-    /// The reply to a symbols request: each symbol as Vela's symbol descriptor.
-    static func symbolsJSON(_ symbols: [SymbolInfo]) -> String {
+    /// The reply to a symbols request: each symbol as Vela's symbol descriptor, with the address `icons` gives
+    /// its icon URL, if any.
+    static func symbolsJSON(_ symbols: [SymbolInfo], icons: [URL: URL]) -> String {
         encode(
             SymbolsReply(
-                symbols: symbols.map { .init(ticker: $0.symbol.ticker, description: $0.name, type: $0.kind?.name) }))
+                symbols: symbols.map {
+                    .init(
+                        ticker: $0.symbol.ticker, description: $0.name, type: $0.kind?.name,
+                        icon: $0.iconURL.flatMap { icons[$0]?.absoluteString })
+                }))
+    }
+
+    /// The reply to a clipboard read: `{"text":…}`, or `{}` when the clipboard holds no text.
+    static func clipboardJSON(_ text: String?) -> String {
+        encode(ClipboardReply(text: text))
+    }
+
+    /// The image a PNG holds, or `nil` when `png` is not one.
+    static func image(png: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+              CGImageSourceGetType(source) as String? == UTType.png.identifier
+        else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
     /// The reply to a symbol info request; `nil` leaves the facts to Vela.
@@ -236,6 +279,12 @@ enum VelaBridge {
     /// The `debugLastBar` operation for `chartkit.perform`. The page runs it only after a debug start.
     static func debugLastBarJSON() -> String {
         encode(Operation(.debugLastBar))
+    }
+
+    /// The `debugClickScreenshot` operation for `chartkit.perform`, which clicks the topbar's screenshot button. The
+    /// page runs it only after a debug start.
+    static func debugClickScreenshotJSON() -> String {
+        encode(Operation(.debugClickScreenshot))
     }
 
     /// The bar in a `debugLastBar` reply, `{"bar":[time, open, high, low, close, volume?]}`, or `nil` when the
@@ -696,6 +745,23 @@ private struct StateMessage: Decodable {
     let document: JSONValue
 }
 
+private struct ShareMessage: Decodable {
+    /// The PNG, in base64.
+    let png: Data
+    let symbol: String
+    let timeframe: String
+}
+
+private struct ClipboardMessage: Decodable {
+    enum Action: String, Decodable {
+        case read, write
+    }
+
+    let action: Action
+    /// The text to copy; only a write carries it.
+    let text: String?
+}
+
 private struct StartPayload: Encodable {
     struct Source: Encodable {
         let name: String
@@ -767,14 +833,14 @@ private struct Operation: Encodable {
         case setMarket, setPriceStyle, setTheme, indicatorCatalog, addIndicator, updateIndicator, setIndicatorVisible
         case moveIndicator, removeIndicator, beginDrawing, cancelDrawing, addDrawing, moveDrawing, setDrawingLocked
         case setDrawingVisible, removeDrawing, removeAllDrawings, undo, redo, movePane, removePane, setPaneCollapsed
-        case setPaneHeightWeight, showRange, showPreset, scroll, scrollToLatest, snapshot, restore
+        case setPaneHeightWeight, showRange, showPreset, scroll, scrollToLatest, snapshot, restore, screenshot
         #if DEBUG
-        case debugLastBar
+        case debugLastBar, debugClickScreenshot
         #endif
 
         /// What the page answers with.
         enum ReplyKind {
-            case none, id, catalog, snapshot
+            case none, id, catalog, snapshot, image
             #if DEBUG
             case bar
             #endif
@@ -785,6 +851,7 @@ private struct Operation: Encodable {
             case .addIndicator, .addDrawing: .id
             case .indicatorCatalog: .catalog
             case .snapshot: .snapshot
+            case .screenshot: .image
             case .setMarket, .setPriceStyle, .setTheme, .updateIndicator, .setIndicatorVisible, .moveIndicator,
                 .removeIndicator, .beginDrawing, .cancelDrawing, .moveDrawing, .setDrawingLocked, .setDrawingVisible,
                 .removeDrawing, .removeAllDrawings, .undo, .redo, .movePane, .removePane, .setPaneCollapsed,
@@ -792,6 +859,7 @@ private struct Operation: Encodable {
                 .none
             #if DEBUG
             case .debugLastBar: .bar
+            case .debugClickScreenshot: .none
             #endif
             }
         }
@@ -876,6 +944,8 @@ private struct Operation: Encodable {
             self.init(Op.snapshot)
         case .restore(let snapshot):
             self.init(.restore, [.document: snapshot.document])
+        case .screenshot:
+            self.init(Op.screenshot)
         }
     }
 
@@ -929,6 +999,15 @@ private struct SnapshotReply: Decodable {
     let document: JSONValue
 }
 
+/// A screenshot op's reply: the chart as a PNG, in base64, or `null` when the chart shows nothing.
+private struct ScreenshotReply: Decodable {
+    let png: Data?
+}
+
+private struct ClipboardReply: Encodable {
+    let text: String?
+}
+
 private struct CatalogReply: Decodable {
     struct Entry: Decodable {
         let type: String
@@ -952,6 +1031,8 @@ private struct SymbolsReply: Encodable {
         let ticker: String
         let description: String?
         let type: String?
+        /// The `chartkit://icons/<hash>` address of the symbol's icon.
+        let icon: String?
     }
 
     let symbols: [Descriptor]

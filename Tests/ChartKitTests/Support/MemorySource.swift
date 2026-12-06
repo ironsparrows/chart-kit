@@ -18,6 +18,7 @@ final class MemorySource: MarketDataSource, Sendable {
         var gated: [CheckedContinuation<Void, any Error>] = []
         var liveStreams: [LiveStream] = []
         var liveTerminations = 0
+        var listedSymbols: [SymbolInfo] = []
     }
 
     private struct LiveStream {
@@ -80,6 +81,14 @@ final class MemorySource: MarketDataSource, Sendable {
 
     /// How many live streams have ended, by cancellation or by finishing.
     var liveTerminations: Int { state.withLock { $0.liveTerminations } }
+
+    /// What `symbols()` answers with. Empty by default.
+    var listedSymbols: [SymbolInfo] {
+        get { state.withLock { $0.listedSymbols } }
+        set { state.withLock { $0.listedSymbols = newValue } }
+    }
+
+    func symbols() async throws -> [SymbolInfo] { listedSymbols }
 
     func bars(for request: BarRequest) async throws -> [Bar] {
         let (holds, gates) = state.withLock { state in

@@ -45,9 +45,11 @@ final class WebViewHost: NSObject {
     /// The navigation `load` waits for. The end of an earlier one, such as one a new load cancelled, is ignored.
     private var loadingNavigation: WKNavigation?
 
-    /// Creates the web view. `onMessage` gets every page message in the order the page posted it, `onOpenURL`
-    /// receives the attribution link and `onTerminate` runs when the web content process dies.
+    /// Creates the web view, which loads symbol icons from `icons`. `onMessage` gets every page message in the order
+    /// the page posted it, `onOpenURL` receives the attribution link and `onTerminate` runs when the web content
+    /// process dies.
     init(
+        icons: IconCache,
         onMessage: @escaping MessageHandler,
         onOpenURL: @escaping @MainActor (URL) -> Void,
         onTerminate: @escaping @MainActor () -> Void
@@ -58,7 +60,7 @@ final class WebViewHost: NSObject {
 
         let configuration = WKWebViewConfiguration()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        configuration.setURLSchemeHandler(BundleSchemeHandler(), forURLScheme: BundleSchemeHandler.scheme)
+        configuration.setURLSchemeHandler(BundleSchemeHandler(icons: icons), forURLScheme: BundleSchemeHandler.scheme)
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
 

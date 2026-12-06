@@ -14,6 +14,7 @@ import WebKit
 
         func makeHost() -> WebViewHost {
             WebViewHost(
+                icons: IconCache(directory: FileManager.default.temporaryDirectory.appending(path: "WebViewHostTests")),
                 onMessage: { [self] message, answer in
                     messages.append(message)
                     answer(reply)

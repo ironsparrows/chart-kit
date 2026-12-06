@@ -80,6 +80,12 @@ struct VelaBridgeTests {
             .visibleRangeChanged(DateInterval(start: Date(timeIntervalSince1970: 0), end: Date(timeIntervalSince1970: 7_200)))
         ),
         (#"{"kind":"viewport:changed"}"#, .visibleRangeChanged(nil)),
+        (
+            #"{"kind":"share","png":"AAE=","symbol":"BINANCE:BTCUSDT","timeframe":"60"}"#,
+            .share(png: Data([0, 1]), suggestedName: "BTCUSDT 60")
+        ),
+        (#"{"kind":"clipboard","action":"read"}"#, .readClipboard),
+        (#"{"kind":"clipboard","action":"write","text":"copied"}"#, .writeClipboard("copied")),
     ])
     func `each page message decodes`(json: String, expected: VelaBridge.Inbound) throws {
         #expect(try VelaBridge.decodeInbound(json).inbound == expected)
@@ -118,6 +124,9 @@ struct VelaBridgeTests {
         #"{"kind":"priceStyle:change","from":"candles","to":"renko"}"#,
         #"{"kind":"viewport:changed","from":7200000,"to":0}"#,
         #"{"kind":"state:changed"}"#,
+        #"{"kind":"clipboard","action":"write"}"#,
+        #"{"kind":"clipboard","action":"cut","text":"copied"}"#,
+        #"{"kind":"share","png":"not base64","symbol":"X:Y","timeframe":"60"}"#,
     ])
     func `a malformed message is rejected`(json: String) {
         #expect(throws: (any Error).self) { try VelaBridge.decodeInbound(json).inbound }
@@ -168,6 +177,15 @@ struct VelaBridgeTests {
         #expect(VelaBridge.unavailableJSON(finest: .oneDay, suggested: nil) == #"{"unavailable":{"finest":"1D"}}"#)
         #expect(VelaBridge.errorJSON("It broke") == #"{"error":"It broke"}"#)
         #expect(VelaBridge.encodeBars([]) == #"{"bars":[]}"#)
+        #expect(VelaBridge.clipboardJSON("copied") == #"{"text":"copied"}"#)
+        #expect(VelaBridge.clipboardJSON(nil) == "{}")
+    }
+
+    @Test func `a listed symbol carries the address of its icon`() throws {
+        let icon = try #require(URL(string: "https://example.com/btc.png"))
+        let symbols = [SymbolInfo(symbol: "X:BTC", name: "Bitcoin", iconURL: icon), SymbolInfo(symbol: "X:ETH")]
+        let json = VelaBridge.symbolsJSON(symbols, icons: [icon: try #require(URL(string: "chartkit://icons/abc"))])
+        #expect(json == #"{"symbols":[{"description":"Bitcoin","icon":"chartkit://icons/abc","ticker":"BTC"},{"ticker":"ETH"}]}"#)
     }
 
     @Test func `the start payload carries the workspace options`() throws {

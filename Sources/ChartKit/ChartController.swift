@@ -1,3 +1,4 @@
+public import CoreGraphics
 public import Foundation
 public import Observation
 import OSLog
@@ -258,6 +259,15 @@ public final class ChartController {
     public func restore(_ snapshot: ChartSnapshot) async throws(ChartError) {
         try validate(snapshot)
         try await perform(.restore(snapshot))
+    }
+
+    /// An image of the chart as it is drawn now: the image its screenshot button shares.
+    ///
+    /// Throws `ChartError.Code.engine` when the chart has nothing to show.
+    public func screenshot() async throws(ChartError) -> CGImage {
+        try await expect(.screenshot) {
+            if case .image(let image) = $0 { image } else { nil }
+        }
     }
 
     private func validate(_ snapshot: ChartSnapshot) throws(ChartError) {
