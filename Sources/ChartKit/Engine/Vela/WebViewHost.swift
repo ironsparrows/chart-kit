@@ -1,0 +1,183 @@
+import Foundation
+import WebKit
+
+/// Where a navigation request goes.
+enum NavigationDecision: Equatable {
+    /// The web view loads it.
+    case allow
+    /// The app opens it outside the web view.
+    case openExternally(URL)
+    /// Nothing happens.
+    case cancel
+}
+
+/// Owns the locked-down `WKWebView` that shows the chart, and the two-way channel to its page.
+final class WebViewHost: NSObject {
+    /// The page functions Swift may call. Each runs a fixed source with the payload as an argument.
+    enum Function {
+        case start, perform, push
+
+        fileprivate var source: String {
+            switch self {
+            case .start: "return chartkit.start(payload)"
+            case .perform: "return chartkit.perform(payload)"
+            case .push: "return chartkit.push(payload)"
+            }
+        }
+    }
+
+    /// The view that shows the chart.
+    let webView: WKWebView
+
+    private static let handlerName = "chartkit"
+    /// Hosts the attribution link may point to.
+    private static let attributionHosts = ["velacharts.dev", "luxalgo.com"]
+    private static let pageURL = URL(string: "chartkit://bundle/chart.html")!
+
+    private var onMessage: (@MainActor (String) async -> String?)?
+    private var onOpenURL: (@MainActor (URL) -> Void)?
+    private var onTerminate: (@MainActor () -> Void)?
+    private var loadContinuation: CheckedContinuation<Void, any Error>?
+
+    /// Creates the web view. `onMessage` answers every page message, `onOpenURL` receives the attribution link and
+    /// `onTerminate` runs when the web content process dies.
+    init(
+        onMessage: @escaping @MainActor (String) async -> String?,
+        onOpenURL: @escaping @MainActor (URL) -> Void,
+        onTerminate: @escaping @MainActor () -> Void
+    ) {
+        self.onMessage = onMessage
+        self.onOpenURL = onOpenURL
+        self.onTerminate = onTerminate
+
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(BundleSchemeHandler(), forURLScheme: BundleSchemeHandler.scheme)
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+
+        configuration.userContentController.addScriptMessageHandler(
+            WeakScriptMessageHandler(self), contentWorld: .page, name: Self.handlerName)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        #if DEBUG
+        webView.isInspectable = true
+        #endif
+    }
+
+    /// Loads `chart.html` and returns once it has finished loading.
+    func load() async throws(ChartError) {
+        do {
+            try await withCheckedThrowingContinuation { continuation in
+                loadContinuation = continuation
+                webView.load(URLRequest(url: Self.pageURL))
+            }
+        } catch {
+            throw ChartError(code: .webContentFailed, message: error.localizedDescription)
+        }
+    }
+
+    /// Runs `chartkit.<function>(json)` in the page and returns its string result.
+    func call(_ function: Function, json: String) async throws(ChartError) -> String? {
+        do {
+            let result = try await webView.callAsyncJavaScript(
+                function.source, arguments: ["payload": json], in: nil, contentWorld: .page)
+            return result as? String
+        } catch {
+            throw ChartError(code: .engine, message: error.localizedDescription)
+        }
+    }
+
+    /// Removes the message handler, stops loading and drops the callbacks.
+    func teardown() {
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: Self.handlerName, contentWorld: .page)
+        webView.stopLoading()
+        finishLoad(throwing: CancellationError())
+        onMessage = nil
+        onOpenURL = nil
+        onTerminate = nil
+    }
+
+    /// Decides what to do with a navigation to `url`. Only bundle pages load, and only the attribution link leaves.
+    static func decide(url: URL?, isUserLink: Bool) -> NavigationDecision {
+        guard let url, let scheme = url.scheme?.lowercased() else { return .cancel }
+        if scheme == BundleSchemeHandler.scheme { return .allow }
+        guard isUserLink, scheme == "https" || scheme == "http", let host = url.host?.lowercased() else {
+            return .cancel
+        }
+        let isAttribution = attributionHosts.contains { host == $0 || host.hasSuffix(".\($0)") }
+        return isAttribution ? .openExternally(url) : .cancel
+    }
+
+    private func finishLoad(throwing error: (any Error)? = nil) {
+        guard let continuation = loadContinuation else { return }
+        loadContinuation = nil
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+    }
+
+    fileprivate func receive(_ body: Any) async -> String? {
+        guard let message = body as? String else { return nil }
+        return await onMessage?(message)
+    }
+}
+
+// MARK: - Navigation
+
+extension WebViewHost: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        switch Self.decide(url: navigationAction.request.url, isUserLink: navigationAction.navigationType == .linkActivated) {
+        case .allow: return .allow
+        case .openExternally(let url):
+            onOpenURL?(url)
+            return .cancel
+        case .cancel: return .cancel
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        finishLoad()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        finishLoad(throwing: error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        finishLoad(throwing: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finishLoad(throwing: URLError(.networkConnectionLost))
+        onTerminate?()
+    }
+}
+
+// MARK: - New windows
+
+extension WebViewHost: WKUIDelegate {
+    /// Never opens a window. A `target=_blank` attribution link goes to `onOpenURL` instead.
+    func webView(
+        _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if case .openExternally(let url) = Self.decide(url: navigationAction.request.url, isUserLink: true) {
+            onOpenURL?(url)
+        }
+        return nil
+    }
+}
+
+// MARK: - Script messages
+
+/// Forwards page messages to the host without letting the content controller keep the host alive.
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
+    private weak var host: WebViewHost?
+
+    init(_ host: WebViewHost) {
+        self.host = host
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
+        (await host?.receive(message.body), nil)
+    }
+}

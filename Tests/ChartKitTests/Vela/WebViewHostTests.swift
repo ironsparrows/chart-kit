@@ -1,0 +1,115 @@
+import Foundation
+import Testing
+import WebKit
+@testable import ChartKit
+
+@Suite("Web view host", .timeLimit(.minutes(1)))
+struct WebViewHostTests {
+    /// Counts callbacks and replies to every message with `reply`.
+    final class Probe {
+        var messages: [String] = []
+        var urls: [URL] = []
+        var terminations = 0
+        var reply: String? = "ok"
+
+        func makeHost() -> WebViewHost {
+            WebViewHost(
+                onMessage: { [self] message in messages.append(message); return reply },
+                onOpenURL: { [self] url in urls.append(url) },
+                onTerminate: { [self] in terminations += 1 }
+            )
+        }
+    }
+
+    @Test func `the bundle page loads with WebGL2 and no network`() async throws {
+        let host = Probe().makeHost()
+        defer { host.teardown() }
+        try await host.load()
+
+        let webgl = try await host.webView.callAsyncJavaScript(
+            "return !!document.createElement('canvas').getContext('webgl2')", contentWorld: .page)
+        #expect(webgl as? Bool == true)
+
+        let fetched = try await host.webView.callAsyncJavaScript(
+            "try { await fetch('https://example.com'); return 'reached' } catch (e) { return 'blocked' }",
+            contentWorld: .page)
+        #expect(fetched as? String == "blocked")
+    }
+
+    @Test func `a page message reaches Swift and its reply returns`() async throws {
+        let probe = Probe()
+        let host = probe.makeHost()
+        defer { host.teardown() }
+        try await host.load()
+
+        let reply = try await host.webView.callAsyncJavaScript(
+            "return await chartkit.post({ hello: 1 })", contentWorld: .page)
+        #expect(reply as? String == "ok")
+        #expect(probe.messages == [#"{"hello":1}"#])
+    }
+
+    @Test func `call runs a page function with the json payload`() async throws {
+        let host = Probe().makeHost()
+        defer { host.teardown() }
+        try await host.load()
+        _ = try await host.webView.callAsyncJavaScript(
+            "window.chartkit.perform = p => p + '!'", contentWorld: .page)
+
+        #expect(try await host.call(.perform, json: "{}") == "{}!")
+    }
+
+    @Test func `call fails when the page function is missing`() async throws {
+        let host = Probe().makeHost()
+        defer { host.teardown() }
+        try await host.load()
+
+        await #expect(throws: ChartError.self) { try await host.call(.push, json: "{}") }
+    }
+
+    @Test(arguments: ["https://evil.example/", "file:///etc/hosts"])
+    func `a script navigation away from the bundle is cancelled`(target: String) async throws {
+        let probe = Probe()
+        let host = probe.makeHost()
+        defer { host.teardown() }
+        try await host.load()
+
+        _ = try await host.webView.callAsyncJavaScript(
+            "setTimeout(() => { location.href = target }, 0)", arguments: ["target": target], contentWorld: .page)
+        try await Task.sleep(for: .milliseconds(500))
+
+        #expect(host.webView.url?.scheme == "chartkit")
+        #expect(probe.urls.isEmpty)
+    }
+
+    @Test func `releasing the host releases the web view`() async throws {
+        weak var weakView: WKWebView?
+        do {
+            let host = Probe().makeHost()
+            try await host.load()
+            weakView = host.webView
+            host.teardown()
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(weakView == nil)
+    }
+
+    @Test func `a killed web content process is reported`() async throws {
+        let probe = Probe()
+        let host = probe.makeHost()
+        defer { host.teardown() }
+        try await host.load()
+
+        host.webViewWebContentProcessDidTerminate(host.webView)
+        #expect(probe.terminations == 1)
+    }
+
+    @Test func `teardown drops the callbacks`() async throws {
+        let probe = Probe()
+        let host = probe.makeHost()
+        try await host.load()
+        host.teardown()
+
+        host.webViewWebContentProcessDidTerminate(host.webView)
+        #expect(probe.terminations == 0)
+    }
+}
