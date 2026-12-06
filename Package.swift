@@ -1,32 +1,46 @@
 // swift-tools-version: 6.4
-// The swift-tools-version declares the minimum version of Swift required to build this package.
 
 import PackageDescription
 
 let package = Package(
-    name: "ChartKit",
+    name: "chart-kit",
+    platforms: [.iOS(.v18), .macOS(.v15)],
     products: [
-        // Products define the executables and libraries a package produces, making them visible to other packages.
-        .library(
-            name: "ChartKit",
-            targets: ["ChartKit"]
-        ),
+        .library(name: "ChartKitCore", targets: ["ChartKitCore"]),
+        .library(name: "ChartKit", targets: ["ChartKit"]),
     ],
     targets: [
-        // Targets are the basic building blocks of a package, defining a module or a test suite.
-        // Targets can depend on other targets in this package and products from dependencies.
+        .target(
+            name: "ChartKitCore",
+            swiftSettings: swiftSettings(isolatedToMainActor: false)
+        ),
         .target(
             name: "ChartKit",
-            swiftSettings: [
-                .enableUpcomingFeature("ApproachableConcurrency"),
-            ],
+            dependencies: ["ChartKitCore"],
+            swiftSettings: swiftSettings(isolatedToMainActor: true)
+        ),
+        .testTarget(
+            name: "ChartKitCoreTests",
+            dependencies: ["ChartKitCore"],
+            swiftSettings: swiftSettings(isolatedToMainActor: false)
         ),
         .testTarget(
             name: "ChartKitTests",
             dependencies: ["ChartKit"],
-            swiftSettings: [
-                .enableUpcomingFeature("ApproachableConcurrency"),
-            ],
+            swiftSettings: swiftSettings(isolatedToMainActor: true)
         ),
     ]
 )
+
+func swiftSettings(isolatedToMainActor: Bool) -> [SwiftSetting] {
+    var settings: [SwiftSetting] = [
+        .enableUpcomingFeature("ApproachableConcurrency"),
+        .enableUpcomingFeature("InternalImportsByDefault"),
+        .enableUpcomingFeature("MemberImportVisibility"),
+        .enableUpcomingFeature("ExistentialAny"),
+    ]
+    if isolatedToMainActor {
+        settings.append(.defaultIsolation(MainActor.self))
+    }
+    return settings
+}

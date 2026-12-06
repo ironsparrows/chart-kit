@@ -1,0 +1,38 @@
+/// A market identifier, optionally scoped to a data source (`BINANCE:BTCUSDT`).
+///
+/// The source is always uppercased. Encodes and decodes as its `description`.
+public struct Symbol: Hashable, Sendable, Codable, ExpressibleByStringLiteral, CustomStringConvertible {
+    public let source: String?
+    public let ticker: String
+
+    public init(_ ticker: String, source: String? = nil) {
+        self.source = source?.uppercased()
+        self.ticker = ticker
+    }
+
+    /// Splits at the first `:`; text without one is a bare ticker.
+    public init(parsing text: String) {
+        if let colon = text.firstIndex(of: ":") {
+            self.init(String(text[text.index(after: colon)...]), source: String(text[..<colon]))
+        } else {
+            self.init(text)
+        }
+    }
+
+    public init(stringLiteral value: String) {
+        self.init(parsing: value)
+    }
+
+    public var description: String {
+        source.map { "\($0):\(ticker)" } ?? ticker
+    }
+
+    public init(from decoder: any Decoder) throws {
+        self.init(parsing: try decoder.singleValueContainer().decode(String.self))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(description)
+    }
+}
