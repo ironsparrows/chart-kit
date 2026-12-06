@@ -73,7 +73,41 @@ extension ChartControllerTests {
         @Test func `starting twice starts the engine once`() async {
             let (controller, engine) = await ChartControllerTests.started()
             await controller.start()
-            #expect(engine.setup?.symbol == "BINANCE:BTCUSDT")
+            #expect(engine.startCount == 1)
+        }
+
+        @Test func `changes made while the engine starts are sent after it starts`() async {
+            let engine = RecordingEngine()
+            engine.holdsStart = true
+            let controller = ChartController(engine: engine, symbol: "BINANCE:BTCUSDT", timeframe: .oneHour)
+            engine.controller = controller
+            let starting = Task { await controller.start() }
+            while engine.startCount == 0 { await Task.yield() }
+            controller.timeframe = .fourHours
+            controller.appearanceChanged(isDark: true)
+            #expect(engine.commands.isEmpty)
+            engine.releaseStart()
+            await starting.value
+            await engine.settle()
+            #expect(engine.commands == [.setMarket("BINANCE:BTCUSDT", .fourHours, force: false), .setTheme(.builtIn("dark"))])
+        }
+
+        @Test func `a failed start sets the phase and the next start retries`() async {
+            let engine = RecordingEngine()
+            let error = ChartError(code: .webContentFailed, message: "no bundle")
+            engine.startError = error
+            let controller = ChartController(engine: engine, symbol: "BINANCE:BTCUSDT", timeframe: .oneHour)
+            engine.controller = controller
+            await controller.start()
+            controller.timeframe = .oneDay
+            #expect(controller.phase == .failed(error))
+            #expect(controller.pendingCommands == 0)
+            engine.startError = nil
+            await controller.start()
+            controller.timeframe = .oneWeek
+            await engine.settle()
+            #expect(engine.startCount == 2)
+            #expect(engine.commands == [.setMarket("BINANCE:BTCUSDT", .oneWeek, force: false)])
         }
     }
 }

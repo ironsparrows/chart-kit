@@ -22,6 +22,9 @@ final class RecordingEngine: ChartEngine {
     private(set) var setup: EngineSetup?
     var replies: [EngineReply] = []
     var startError: ChartError?
+    /// While true, `start` suspends until `releaseStart()`.
+    var holdsStart = false
+    private var startGate: CheckedContinuation<Void, Never>?
     var performError: ChartError?
     weak var controller: ChartController?
     private var emitted = 0
@@ -33,7 +36,14 @@ final class RecordingEngine: ChartEngine {
     func start(_ setup: EngineSetup) async throws(ChartError) {
         self.setup = setup
         startCount += 1
+        if holdsStart { await withCheckedContinuation { startGate = $0 } }
         if let startError { throw startError }
+    }
+
+    func releaseStart() {
+        holdsStart = false
+        startGate?.resume()
+        startGate = nil
     }
 
     func stop() { stopCount += 1 }

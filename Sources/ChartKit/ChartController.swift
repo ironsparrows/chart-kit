@@ -58,8 +58,9 @@ public final class ChartController {
     /// How long the chart waits after the last state change before saving.
     @ObservationIgnored var saveDelay: Duration = .seconds(1)
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
-    @ObservationIgnored private let commands: AsyncStream<EngineCommand>
-    @ObservationIgnored private let commandContinuation: AsyncStream<EngineCommand>.Continuation
+    @ObservationIgnored private var commands: AsyncStream<EngineCommand>
+    @ObservationIgnored private var commandContinuation: AsyncStream<EngineCommand>.Continuation
+    @ObservationIgnored private var queueGeneration = 0
     @ObservationIgnored private let logger = Logger(subsystem: "ChartKit", category: "controller")
 
     /// Commands queued or running; zero when the engine has caught up.
@@ -140,13 +141,14 @@ public final class ChartController {
 
     /// Restarts the engine from the last saved snapshot and loads the current market again.
     public func reload() async {
-        guard isStarted else { return }
+        guard isStarted || isFailed else { return }
+        isStarted = true
         tasks.forEach { $0.cancel() }
         tasks = []
         saveTask?.cancel()
         saveTask = nil
         isRunning = false
-        pendingCommands = 0
+        resetQueue()
         engine.stop()
         phase = .starting
         await boot(snapshot: lastSnapshot)
@@ -168,9 +170,14 @@ public final class ChartController {
             try await engine.start(setup)
         } catch {
             phase = .failed(error)
+            tasks.forEach { $0.cancel() }
+            tasks = []
+            resetQueue()
+            isStarted = false
             return
         }
         let commands = commands
+        let generation = queueGeneration
         let engine = engine
         tasks.append(Task { [weak self] in
             for await command in commands {
@@ -181,7 +188,7 @@ public final class ChartController {
                 } catch {
                     failure = error
                 }
-                self?.finish(command, failure: failure)
+                self?.finish(command, failure: failure, generation: generation)
             }
         })
         isRunning = true
@@ -280,7 +287,7 @@ public final class ChartController {
     }
 
     private func send(_ command: EngineCommand) {
-        guard isRunning, !isApplyingEngineEvent else { return }
+        guard isStarted, !isApplyingEngineEvent else { return }
         enqueue(command)
     }
 
@@ -289,8 +296,20 @@ public final class ChartController {
         commandContinuation.yield(command)
     }
 
-    private func finish(_ command: EngineCommand, failure: ChartError?) {
-        pendingCommands -= 1
+    /// Drops queued commands: a new start sends the current state in its setup instead.
+    private func resetQueue() {
+        commandContinuation.finish()
+        (commands, commandContinuation) = AsyncStream.makeStream()
+        queueGeneration += 1
+        pendingCommands = 0
+    }
+
+    private var isFailed: Bool {
+        if case .failed = phase { true } else { false }
+    }
+
+    private func finish(_ command: EngineCommand, failure: ChartError?, generation: Int) {
+        if generation == queueGeneration { pendingCommands -= 1 }
         guard let failure else { return }
         if failure.code == .webContentFailed {
             phase = .failed(failure)
