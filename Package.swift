@@ -22,7 +22,8 @@ let package = Package(
         .target(
             name: "ChartKit",
             dependencies: ["ChartKitCore"],
-            resources: [.copy("Engine/Vela/Resources")],
+            // Must not be named "Resources": codesign rejects that folder at an iOS bundle root.
+            resources: [.copy("Engine/Vela/Web")],
             swiftSettings: swiftSettings(isolatedToMainActor: true)
         ),
         .target(

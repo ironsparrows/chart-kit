@@ -10,7 +10,7 @@ final class VelaEngine: ChartEngine {
     static let name = "vela"
     /// The version of the bundled Vela.
     static let version: String = {
-        guard let url = Bundle.module.url(forResource: "VERSION", withExtension: nil, subdirectory: "Resources"),
+        guard let url = Bundle.module.url(forResource: "VERSION", withExtension: nil, subdirectory: "Web"),
               let text = try? String(contentsOf: url, encoding: .utf8)
         else { return "unknown" }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)

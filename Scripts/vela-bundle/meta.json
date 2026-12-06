@@ -6955,7 +6955,7 @@
     }
   },
   "outputs": {
-    "../../Sources/ChartKit/Engine/Vela/Resources/vela-bundle.min.js": {
+    "../../Sources/ChartKit/Engine/Vela/Web/vela-bundle.min.js": {
       "imports": [],
       "exports": [],
       "entryPoint": "entry.js",

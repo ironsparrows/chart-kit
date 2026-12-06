@@ -20,7 +20,7 @@ final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
         let name = url.path.dropFirst()
         guard url.host == host, url.path.hasPrefix("/"),
               let type = files[String(name)],
-              let file = Bundle.module.url(forResource: String(name), withExtension: nil, subdirectory: "Resources"),
+              let file = Bundle.module.url(forResource: String(name), withExtension: nil, subdirectory: "Web"),
               let data = try? Data(contentsOf: file)
         else {
             return (response(url, status: 404, type: "text/plain"), Data())
