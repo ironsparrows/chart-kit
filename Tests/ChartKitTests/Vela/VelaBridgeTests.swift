@@ -56,7 +56,10 @@ struct VelaBridgeTests {
         ),
         (#"{"kind":"unsubscribe","id":3}"#, .unsubscribe(id: 3)),
         (#"{"kind":"load:start"}"#, .loadStarted),
-        (#"{"kind":"load:end","bars":42}"#, .loadEnded(barCount: 42)),
+        (
+            #"{"kind":"load:end","symbol":"mem:DEMO","timeframe":"60","bars":42}"#,
+            .loadEnded("MEM:DEMO", .oneHour, barCount: 42)
+        ),
         (#"{"kind":"ready"}"#, .ready),
         (#"{"kind":"market:changed","symbol":"mem:DEMO","timeframe":"240"}"#, .marketChanged("MEM:DEMO", .fourHours)),
         (#"{"kind":"priceStyle:change","from":"candles","to":"heikinashi"}"#, .seriesStyleChanged(.heikinAshi)),

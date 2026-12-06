@@ -47,8 +47,12 @@ import WebKit
         source.error = MarketDataError.timeframeUnavailable(finest: .oneDay, suggested: .oneDay)
         let controller = chart(ChartController(dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour))
         await controller.start()
-        try await until { controller.phase == .noData }
-        #expect(source.requests.first?.timeframe == .oneHour)
+        // Vela asks again at the suggested timeframe, which the source cannot serve either.
+        try await until { source.requests.count == 2 && controller.timeframe == .oneDay }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(source.requests.map(\.timeframe) == [.oneHour, .oneDay])
+        // An unavailable timeframe is no failure: Vela shows its own notice over the empty chart.
+        #expect(controller.phase == .ready)
     }
 
     @Test func `a source error is reported`() async throws {

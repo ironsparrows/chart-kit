@@ -38,9 +38,10 @@ public enum ChartPhase: Sendable, Equatable {
     case starting
     /// Bars are loading.
     case loading
-    /// The chart is showing data.
+    /// The current market has loaded. Its chart is empty when the source answered with no bars.
     case ready
-    /// The source returned no bars for the current market.
+    /// The current market has no bars because its source failed or is not one of the chart's data sources;
+    /// `ChartController.dataSourceErrors()` reports why.
     case noData
     /// The chart cannot show data.
     case failed(ChartError)

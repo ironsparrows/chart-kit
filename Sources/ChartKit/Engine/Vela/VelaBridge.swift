@@ -17,8 +17,8 @@ enum VelaBridge {
         /// Vela closes the live stream `id`.
         case unsubscribe(id: Int)
         case loadStarted
-        /// A load ended with `barCount` bars painted.
-        case loadEnded(barCount: Int)
+        /// The load of a market ended with `barCount` bars painted.
+        case loadEnded(Symbol, Timeframe, barCount: Int)
         /// The chart is painted and interactive.
         case ready
         /// The chart switched market in place.
@@ -77,7 +77,8 @@ enum VelaBridge {
         case "load:start":
             return .loadStarted
         case "load:end":
-            return .loadEnded(barCount: try decode(LoadEndMessage.self).bars)
+            let message = try decode(LoadEndMessage.self)
+            return .loadEnded(Symbol(parsing: message.symbol), try parse(message.timeframe), barCount: message.bars)
         case "ready":
             return .ready
         case "market:changed":
@@ -525,6 +526,8 @@ private struct UnsubscribeMessage: Decodable {
 }
 
 private struct LoadEndMessage: Decodable {
+    let symbol: String
+    let timeframe: String
     let bars: Int
 }
 

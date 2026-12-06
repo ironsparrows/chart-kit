@@ -148,7 +148,8 @@ public final class ChartController {
     /// Each tap on the chart.
     public func taps() -> AsyncStream<ChartTap> { tapBroadcast.stream() }
 
-    /// Each failure of a data source to deliver bars.
+    /// Each failure of a data source to deliver bars, and each symbol whose source is not one of the chart's data
+    /// sources.
     public func dataSourceErrors() -> AsyncStream<DataSourceFailure> { failureBroadcast.stream() }
 
     // MARK: - Running
@@ -390,15 +391,12 @@ public final class ChartController {
             isApplyingEngineEvent = false
             handledEvents += 1
         }
+        phase = phase.after(event)
         switch event {
         case .ready:
-            phase = .ready
             readySeen = true
             seedInitialIndicatorsIfReady()
-        case .loaded(let barCount): phase = barCount > 0 ? .ready : .noData
-        case .loading: phase = .loading
-        case .noData: phase = .noData
-        case .failed(let error): phase = .failed(error)
+        case .loading, .loaded, .noData, .failed: break
         case .marketChanged(let symbol, let timeframe):
             self.symbol = symbol
             self.timeframe = timeframe
@@ -421,4 +419,23 @@ public final class ChartController {
 private struct QueuedCommand: Sendable {
     let command: EngineCommand
     let waiter: Int?
+}
+
+private extension ChartPhase {
+    /// The phase the chart moves to when the engine reports `event`.
+    ///
+    /// Every load moves it: to `.loading` as it begins, then to `.ready` or `.noData` as it ends. The engine's
+    /// `.ready` only ends a start or a load under way, since it can follow a load that ended in no data.
+    func after(_ event: EngineEvent) -> ChartPhase {
+        switch event {
+        case .loading: .loading
+        case .loaded: .ready
+        case .noData: .noData
+        case .failed(let error): .failed(error)
+        case .ready: self == .starting || self == .loading ? .ready : self
+        case .marketChanged, .seriesStyleChanged, .stateChanged, .share, .indicatorsChanged, .drawingsChanged,
+            .drawingToolChanged, .panesChanged, .visibleRangeChanged, .crosshair, .tap, .dataSourceFailed:
+            self
+        }
+    }
 }

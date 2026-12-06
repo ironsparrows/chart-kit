@@ -82,9 +82,12 @@ enum EngineReply: Sendable, Equatable {
 
 /// Something the engine reports to the controller.
 enum EngineEvent: Sendable {
+    /// The chart finished its start; it can follow the end of the load it waited for.
     case ready
     case loading
-    case loaded(barCount: Int)
+    /// A load ended with bars, or with none while its source reported no failure.
+    case loaded
+    /// A load ended without bars because its source failed or is not one of the chart's sources.
     case noData
     case failed(ChartError)
     case marketChanged(Symbol, Timeframe)

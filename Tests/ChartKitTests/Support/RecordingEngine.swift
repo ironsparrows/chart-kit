@@ -88,8 +88,9 @@ final class RecordingEngine: ChartEngine {
 extension EngineEvent: Equatable {
     static func == (lhs: EngineEvent, rhs: EngineEvent) -> Bool {
         switch (lhs, rhs) {
-        case (.ready, .ready), (.loading, .loading), (.noData, .noData), (.stateChanged, .stateChanged): true
-        case (.loaded(let a), .loaded(let b)): a == b
+        case (.ready, .ready), (.loading, .loading), (.loaded, .loaded), (.noData, .noData),
+            (.stateChanged, .stateChanged):
+            true
         case (.failed(let a), .failed(let b)): a == b
         case (.marketChanged(let s1, let t1), .marketChanged(let s2, let t2)): s1 == s2 && t1 == t2
         case (.seriesStyleChanged(let a), .seriesStyleChanged(let b)): a == b

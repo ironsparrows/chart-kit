@@ -46,6 +46,9 @@ final class VelaEngine: ChartEngine {
     private var isRunning: Bool { lifecycle.isRunning }
     /// The id of the latest start, so a start that something overtook can tell.
     private var latestStart = 0
+    /// The markets whose history failed since the current load began: a load of one that ends without bars ends in
+    /// no data.
+    private var failedMarkets: Set<Market> = []
     /// Source calls answering page requests, cancelled when the engine stops.
     private var sourceCalls: [Int: Task<(reply: String, failure: (any Error)?), Never>] = [:]
     private var nextSourceCall = 0
@@ -161,11 +164,11 @@ final class VelaEngine: ChartEngine {
         switch lifecycle {
         case .stopped, .ended:
             return
-        case .starting:
-            lifecycle = .ended
+        case .starting(_, _, let restart):
+            lifecycle = .ended(restart: restart)
         case .shown(let shown):
             if let restartedAt = shown.restartedAt, ContinuousClock.now - restartedAt < restartSpacing {
-                lifecycle = .ended
+                lifecycle = .ended(restart: nil)
                 continuation.yield(
                     .failed(
                         ChartError(
@@ -203,7 +206,7 @@ final class VelaEngine: ChartEngine {
     /// Runs `command` once a restart in progress has finished, so it reaches the restored chart. Throws
     /// `ChartError.Code.notStarted` while no chart is on show.
     func perform(_ command: EngineCommand) async throws(ChartError) -> EngineReply {
-        while let restart = lifecycle.restart { await restart.value }
+        while let restart = lifecycle.restartUnderWay { await restart.value }
         guard case .shown = lifecycle else { throw ChartError(code: .notStarted, message: "The chart is not on show.") }
         let reply = try await host.call(.perform, json: VelaBridge.performJSON(routed(command)))
         if case .setTheme(let theme) = command, case .shown(var shown) = lifecycle {
@@ -251,8 +254,11 @@ final class VelaEngine: ChartEngine {
         case .symbolInfo(let symbol): return respond(reply) { await self.symbolInfoReply(for: symbol) }
         case .subscribe(let id, let symbol, let timeframe): subscribe(id: id, symbol: symbol, timeframe: timeframe)
         case .unsubscribe(let id): liveBars.unsubscribe(id: id)
-        case .loadStarted: continuation.yield(.loading)
-        case .loadEnded(let barCount): continuation.yield(.loaded(barCount: barCount))
+        case .loadStarted:
+            failedMarkets = []
+            continuation.yield(.loading)
+        case .loadEnded(let symbol, let timeframe, let barCount):
+            loadEnded(Market(symbol, timeframe), barCount: barCount)
         case .ready: continuation.yield(.ready)
         case .marketChanged(let symbol, let timeframe): continuation.yield(.marketChanged(symbol, timeframe))
         case .seriesStyleChanged(let style): continuation.yield(.seriesStyleChanged(style))
@@ -291,12 +297,31 @@ final class VelaEngine: ChartEngine {
         guard let source = source(named: request.symbol.source) else { return unknownSource(request.symbol.source) }
         let (reply, failure) = await answer { VelaBridge.encodeBars(try await source.bars(for: request)) }
         if let failure, isRunning {
-            continuation.yield(
-                .dataSourceFailed(
-                    DataSourceFailure(
-                        source: source.name, symbol: request.symbol, timeframe: request.timeframe, error: failure)))
+            reportHistoryFailure(
+                DataSourceFailure(
+                    source: source.name, symbol: request.symbol, timeframe: request.timeframe, error: failure))
         }
         return reply
+    }
+
+    /// Reports that a market's history could not be had, and keeps the market so that a load of it that ends
+    /// without bars ends in no data.
+    private func reportHistoryFailure(_ failure: DataSourceFailure) {
+        failedMarkets.insert(Market(failure.symbol, failure.timeframe))
+        continuation.yield(.dataSourceFailed(failure))
+    }
+
+    /// Reports the end of a load of `market`. A load that painted no bars ends in no data when the market's history
+    /// failed since the load began, or when its source is not one of the chart's, which is reported as a failure
+    /// too; otherwise it leaves an empty chart.
+    private func loadEnded(_ market: Market, barCount: Int) {
+        if barCount == 0, source(named: market.symbol.source) == nil {
+            let name = market.symbol.source ?? ""
+            reportHistoryFailure(
+                DataSourceFailure(
+                    source: name, symbol: market.symbol, timeframe: market.timeframe, error: UnknownSource(name: name)))
+        }
+        continuation.yield(barCount == 0 && failedMarkets.contains(market) ? .noData : .loaded)
     }
 
     private func symbolsReply(from name: String) async -> String {
@@ -376,7 +401,7 @@ final class VelaEngine: ChartEngine {
     }
 
     private func unknownSource(_ name: String?) -> String {
-        VelaBridge.errorJSON("No data source is named \(name ?? "").")
+        VelaBridge.errorJSON(UnknownSource(name: name ?? "").localizedDescription)
     }
 
     #if DEBUG
@@ -413,8 +438,9 @@ private enum Lifecycle {
     /// restart, which commands wait for.
     case starting(id: Int, pageLoaded: Bool, restart: Task<Void, Never>?)
     case shown(ShownChart)
-    /// The web content process died and no restart followed.
-    case ended
+    /// The web content process died and no restart followed. `restart` is the task of an automatic restart the
+    /// death overtook, which reports the failure unless a stop or a new start cancels it first.
+    case ended(restart: Task<Void, Never>?)
 
     /// Whether page messages are handled: from the moment a start's page has loaded until the engine stops or
     /// the web content process dies.
@@ -426,10 +452,37 @@ private enum Lifecycle {
         }
     }
 
-    /// The automatic restart under way, if any.
-    var restart: Task<Void, Never>? {
+    /// The automatic restart under way, if any, which commands wait for.
+    var restartUnderWay: Task<Void, Never>? {
         if case .starting(_, _, let restart) = self { restart } else { nil }
     }
+
+    /// The automatic restart that has not reported yet: under way, or failing because the web content process died
+    /// during it. A stop or a new start cancels it, so it reports nothing into the next start.
+    var restart: Task<Void, Never>? {
+        switch self {
+        case .starting(_, _, let restart), .ended(let restart): restart
+        case .stopped, .shown: nil
+        }
+    }
+}
+
+/// A symbol at a timeframe.
+private struct Market: Hashable {
+    let symbol: Symbol
+    let timeframe: Timeframe
+
+    init(_ symbol: Symbol, _ timeframe: Timeframe) {
+        self.symbol = symbol
+        self.timeframe = timeframe
+    }
+}
+
+/// Reported for a market whose source is not one of the chart's data sources.
+private struct UnknownSource: LocalizedError {
+    let name: String
+
+    var errorDescription: String? { "No data source is named \(name)." }
 }
 
 /// A chart on show.

@@ -36,9 +36,15 @@
     return reply;
   }
 
-  window.onerror = (message) => {
-    post({ kind: 'jsError', message: String(message) });
-  };
+  // A report that fails is dropped, so it cannot raise another.
+  function reportScriptError(message) {
+    post({ kind: 'jsError', message }).catch(() => {});
+  }
+
+  window.onerror = (message) => reportScriptError(String(message));
+  window.addEventListener('unhandledrejection', (event) => {
+    reportScriptError(`Unhandled promise rejection: ${String(event.reason)}`);
+  });
 
   function expandBar([time, open, high, low, close, volume]) {
     return volume === undefined ? { time, open, high, low, close } : { time, open, high, low, close, volume };
@@ -116,7 +122,7 @@
     chart.on('load:end', (event) => {
       loadedMarket = `${symbolKey(event.symbol)}|${event.timeframe}`;
       postReadyOnceLoaded();
-      post({ kind: 'load:end', bars: event.bars });
+      post({ kind: 'load:end', symbol: event.symbol, timeframe: event.timeframe, bars: event.bars });
     });
     chart.on('market:changed', (event) => {
       showDrawingsOf(event.symbol);
@@ -363,10 +369,21 @@
     post(message);
   }
 
+  // Vela parks the load of a market no registered provider serves until one registers. It ends the first load
+  // itself once the providers have listed their symbols; a later load of such a market ends here, at once and
+  // without bars.
+  function endUnservedLoads() {
+    chart.on('load:start', ({ symbol, timeframe }) => {
+      if (chart.data.resolve(symbol) === null) post({ kind: 'load:end', symbol, timeframe, bars: 0 });
+    });
+  }
+
   // Each operation takes the payload Swift sent and returns its reply, or nothing.
   const operations = {
     async setMarket({ symbol, timeframe, force }) {
-      await chart.setMarket({ symbol, timeframe, force });
+      const switched = chart.setMarket({ symbol, timeframe, force });
+      // Vela never lands a switch to a market no provider serves, so the op does not wait for one.
+      if (chart.data.resolve(symbol) !== null) await switched;
     },
     setPriceStyle: applyPriceStyle,
     snapshot() {
@@ -538,11 +555,12 @@
         try {
           applySnapshot(options.snapshot);
         } catch (error) {
-          post({ kind: 'jsError', message: `The saved chart state was not restored: ${String(error)}` });
+          reportScriptError(`The saved chart state was not restored: ${String(error)}`);
         }
       }
       // Registering a provider that serves the symbol fires the first load, so a restored chart loads its own market.
       for (const source of options.sources) chart.data.registerProvider(source.name, makeProvider(source));
+      endUnservedLoads();
       if (options.debug) {
         window.chartkit.debug = { workspace, subscriptions };
         debugOperations = { debugLastBar };

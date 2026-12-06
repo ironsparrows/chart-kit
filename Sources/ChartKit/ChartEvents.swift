@@ -42,15 +42,15 @@ public struct ChartTap: Sendable, Equatable {
     }
 }
 
-/// A data source that failed to deliver.
+/// A data source that failed to deliver, or a symbol whose source is not one of the chart's data sources.
 public struct DataSourceFailure: Sendable {
-    /// The name of the failing source.
+    /// The name of the failing source, or the source the symbol names.
     public var source: String
     /// The symbol being loaded.
     public var symbol: Symbol
     /// The timeframe being loaded.
     public var timeframe: Timeframe
-    /// What the source threw.
+    /// What the source threw, or an error saying the chart has no data source by that name.
     public var error: any Error
     /// The error's `localizedDescription`.
     public var message: String { error.localizedDescription }

@@ -53,12 +53,42 @@ extension ChartControllerTests {
         }
         #endif
 
-        @Test(arguments: [(EngineEvent.loading, ChartPhase.loading), (.ready, .ready), (.noData, .noData)])
+        @Test(arguments: [
+            (EngineEvent.loading, ChartPhase.loading), (.loaded, .ready), (.ready, .ready), (.noData, .noData),
+        ])
         func `engine events set the phase`(event: EngineEvent, phase: ChartPhase) async {
             let (controller, engine) = await ChartControllerTests.started()
             engine.emit(event)
             await engine.settle()
             #expect(controller.phase == phase)
+        }
+
+        nonisolated static let gone = ChartError(code: .webContentFailed, message: "gone")
+
+        @Test(arguments: [(EngineEvent.noData, ChartPhase.noData), (.failed(gone), .failed(gone))])
+        func `ready does not undo the end of a load`(end: EngineEvent, phase: ChartPhase) async {
+            let (controller, engine) = await ChartControllerTests.started()
+            engine.emit(.loading)
+            engine.emit(end)
+            engine.emit(.ready)
+            await engine.settle()
+            #expect(controller.phase == phase)
+        }
+
+        @Test func `every load moves the phase`() async {
+            let (controller, engine) = await ChartControllerTests.started()
+            engine.emit(.loading)
+            engine.emit(.ready)
+            engine.emit(.loaded)
+            engine.emit(.loading)
+            engine.emit(.noData)
+            await engine.settle()
+            #expect(controller.phase == .noData)
+
+            engine.emit(.loading)
+            engine.emit(.loaded)
+            await engine.settle()
+            #expect(controller.phase == .ready)
         }
 
         @Test func `appearance changes resend an automatic theme only`() async {

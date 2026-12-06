@@ -199,6 +199,29 @@ extension VelaEngineTests {
         try await until { log.readyCount == 2 }
     }
 
+    @Test func `a stop right after a death during a restart reports nothing into the next start`() async throws {
+        let engine = VelaEngine()
+        engine.platformView.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let webView = try #require(engine.platformView as? WKWebView)
+        let log = EventLog(engine.events)
+        let setup = EngineSetup(
+            sources: [MemorySource(name: "mem", bars: .hourly(count: 300))], symbol: "MEM:DEMO", timeframe: .oneHour,
+            seriesStyle: .candles, theme: .builtIn("light"), configuration: .init(), snapshot: nil)
+        try await engine.start(setup)
+        try await until { log.readyCount == 1 }
+
+        let killAgainAndStop = LoadingTrigger(webView, whenLoading: true) {
+            terminateWebContent(of: webView)
+            engine.stop()
+        }
+        terminateWebContent(of: webView)
+        try await until { killAgainAndStop.hasFired }
+        try await engine.start(setup)
+        try await until { log.readyCount == 2 }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(log.failures.isEmpty)
+    }
+
     @Test func `a web content process that dies again soon after a restart fails the chart until it reloads`() async throws {
         let controller = try await stateChart(MemorySource(name: "mem", bars: .hourly(count: 300)))
         let webView = try #require(controller.engine.platformView as? WKWebView)
@@ -287,6 +310,9 @@ extension VelaEngineTests {
         source.gatesRequests = false
         source.releaseRequest()
         try await until { controller.phase == .ready && source.liveContinuation != nil }
+        // The page the reload replaced still gets its late reply and can open a live subscription under the new
+        // page's id, replacing it; the stream opened last is the one that stays.
+        try await Task.sleep(for: .milliseconds(500))
 
         source.liveContinuation?.finish(throwing: URLError(.networkConnectionLost))
         let failure = try #require(await failures.next())
