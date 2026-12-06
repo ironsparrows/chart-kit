@@ -69,7 +69,7 @@ extension VelaBridgeTests {
             setMarket: {"force":true,"op":"setMarket","symbol":"B:X","timeframe":"240"}
             setPaneCollapsed: {"collapsed":true,"id":"pane-native-2","op":"setPaneCollapsed"}
             setPaneHeightWeight: {"id":"pane-native-2","op":"setPaneHeightWeight","weight":1.5}
-            setSeriesStyle(candles): {"candles":{"bodyVisible":true,"borderVisible":false},"op":"setPriceStyle","priceStyle":"candles"}
+            setSeriesStyle(candles): {"op":"setPriceStyle","priceStyle":"candles"}
             setSeriesStyle(hollowCandles): {"candles":{"bodyVisible":false,"borderVisible":true},"op":"setPriceStyle","priceStyle":"candles"}
             setSeriesStyle(lineWithMarkers): {"op":"setPriceStyle","priceStyle":"linemarkers"}
             setTheme: {"op":"setTheme","theme":"light"}
@@ -103,14 +103,19 @@ extension VelaBridgeTests {
         #expect(errors.map(\.?.code) == [.unsupported, .unsupported, .unsupported])
     }
 
-    @Test func `hollow candles start as candles with outlined bodies`() throws {
-        let setup = EngineSetup(
-            sources: [], symbol: "X", timeframe: .oneHour, seriesStyle: .hollowCandles, theme: .builtIn("dark"),
-            configuration: ChartConfiguration(), snapshot: nil)
-        let payload = try #require(
-            JSONSerialization.jsonObject(with: Data(VelaBridge.startJSON(setup, debug: false).utf8)) as? [String: Any])
-        #expect(payload["priceStyle"] as? String == "candles")
-        #expect(payload["candles"] as? [String: Bool] == ["bodyVisible": false, "borderVisible": true])
+    @Test func `only hollow candles start with a candle look`() throws {
+        func start(_ style: SeriesStyle) throws -> [String: Any] {
+            let setup = EngineSetup(
+                sources: [], symbol: "X", timeframe: .oneHour, seriesStyle: style, theme: .builtIn("dark"),
+                configuration: ChartConfiguration(), snapshot: nil)
+            return try #require(
+                JSONSerialization.jsonObject(with: Data(VelaBridge.startJSON(setup, debug: false).utf8)) as? [String: Any])
+        }
+        let hollow = try start(.hollowCandles), filled = try start(.candles)
+        #expect(hollow["priceStyle"] as? String == "candles")
+        #expect(hollow["candles"] as? [String: Bool] == ["bodyVisible": false, "borderVisible": true])
+        #expect(filled["priceStyle"] as? String == "candles")
+        #expect(filled["candles"] == nil)
     }
 
     @Test func `the indicator list decodes with Vela's input schema`() throws {

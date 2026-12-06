@@ -95,10 +95,10 @@ nonisolated final class MemorySource: MarketDataSource, Sendable {
 }
 
 extension [Bar] {
-    /// `count` hourly bars ending at the current hour, with prices drifting around 100.
-    nonisolated static func hourly(count: Int) -> [Bar] {
+    /// `count` hourly bars ending at the hour that holds `end`, with prices drifting around 100.
+    nonisolated static func hourly(count: Int, ending end: Date = Date()) -> [Bar] {
         let hour = 3_600.0
-        let latest = (Date().timeIntervalSince1970 / hour).rounded(.down) * hour
+        let latest = (end.timeIntervalSince1970 / hour).rounded(.down) * hour
         return (0..<count).map { index in
             let open = 100 + Double(index % 50)
             return Bar(

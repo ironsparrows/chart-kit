@@ -150,31 +150,67 @@ extension VelaEngineTests {
         try await until { controller.visibleRange?.start == bars[275].time && controller.visibleRange?.end == bars[299].time }
     }
 
+    @Test func `scrolling to the latest bar keeps the visible width when the newest bar is old`() async throws {
+        let bars = [Bar].hourly(count: 300, ending: Date().addingTimeInterval(-7 * 86_400))
+        let controller = try await readyChart(bars: bars)
+        try await controller.viewport.show(DateInterval(start: bars[10].time, end: bars[60].time))
+        try await until { controller.visibleRange?.end == bars[60].time }
+
+        try await controller.viewport.scrollToLatest()
+        try await until { controller.visibleRange == DateInterval(start: bars[249].time, end: bars[299].time) }
+    }
+
     @Test func `hollow candles draw outlined bodies until the style changes`() async throws {
         let controller = try await readyChart(style: .hollowCandles)
-        let webView = try #require(controller.engine.platformView as? WKWebView)
-        func renderer() async throws -> [String: Any]? {
-            try await webView.callAsyncJavaScript(
-                """
-                const renderer = chartkit.debug.workspace.chart.renderer;
-                return { style: renderer.get('priceStyle'), body: renderer.getConfig().candles.bodyVisible,
-                         border: renderer.getConfig().candles.borderVisible };
-                """, contentWorld: .page) as? [String: Any]
-        }
-        var state = try #require(try await renderer())
-        #expect(state["style"] as? String == "candles")
-        #expect(state["body"] as? Bool == false)
-        #expect(state["border"] as? Bool == true)
+        var look = try await candleLook(in: controller)
+        #expect(look.style == "candles")
+        #expect(look.body == false)
+        #expect(look.border == true)
 
         controller.seriesStyle = .candles
         try await until { controller.pendingCommands == 0 }
-        state = try #require(try await renderer())
-        #expect(state["body"] as? Bool == true)
-        #expect(state["border"] as? Bool == false)
+        look = try await candleLook(in: controller)
+        #expect(look.body == true)
+        #expect(look.border == false)
 
         controller.seriesStyle = .area
         try await until { controller.pendingCommands == 0 }
-        #expect(try await renderer()?["style"] as? String == "area")
+        #expect(try await candleLook(in: controller).style == "area")
+    }
+
+    @Test func `hollow candles fill again after a style is picked in the chart`() async throws {
+        let controller = try await readyChart(style: .hollowCandles)
+        let webView = try #require(controller.engine.platformView as? WKWebView)
+        _ = try await webView.callAsyncJavaScript(
+            """
+            const renderer = chartkit.debug.workspace.chart.renderer;
+            renderer.set('priceStyle', 'bars');
+            renderer.set('priceStyle', 'candles');
+            """, contentWorld: .page)
+        try await until { controller.seriesStyle == .candles }
+        let look = try await candleLook(in: controller)
+        #expect(look.body == true)
+        #expect(look.border == false)
+    }
+
+    @Test func `candles keep the candle look set in the chart`() async throws {
+        let controller = try await readyChart()
+        let webView = try #require(controller.engine.platformView as? WKWebView)
+        _ = try await webView.callAsyncJavaScript(
+            "chartkit.debug.workspace.chart.renderer.applyConfig({candles: {bodyVisible: true, borderVisible: true}})",
+            contentWorld: .page)
+
+        controller.seriesStyle = .hollowCandles
+        try await until { controller.pendingCommands == 0 }
+        var look = try await candleLook(in: controller)
+        #expect(look.body == false)
+        #expect(look.border == true)
+
+        controller.seriesStyle = .candles
+        try await until { controller.pendingCommands == 0 }
+        look = try await candleLook(in: controller)
+        #expect(look.body == true)
+        #expect(look.border == true)
     }
 
     @Test func `the theme and scrolling reach Vela without an error`() async throws {
@@ -203,6 +239,19 @@ extension VelaEngineTests {
         await controller.start()
         try await until { controller.phase == .ready }
         return controller
+    }
+
+    /// Vela's price style and whether its candles draw bodies and borders.
+    private func candleLook(in controller: ChartController) async throws -> (style: String?, body: Bool?, border: Bool?) {
+        let webView = try #require(controller.engine.platformView as? WKWebView)
+        let look = try #require(
+            try await webView.callAsyncJavaScript(
+                """
+                const renderer = chartkit.debug.workspace.chart.renderer;
+                const { bodyVisible, borderVisible } = renderer.getConfig().candles;
+                return { style: renderer.get('priceStyle'), body: bodyVisible, border: borderVisible };
+                """, contentWorld: .page) as? [String: Any])
+        return (look["style"] as? String, look["body"] as? Bool, look["border"] as? Bool)
     }
 
     /// Waits until the indicator `id` is in the controller's list, and returns it.

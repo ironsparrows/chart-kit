@@ -161,16 +161,20 @@ enum VelaBridge {
 
     /// The engine's reply to `command`, read from what `chartkit.perform` returned.
     ///
-    /// Throws `DecodingError` when an add has no id or the catalog is malformed.
+    /// Throws `DecodingError` when an add has no id or the catalog is malformed, and
+    /// `ChartError.Code.unsupported` for a command Vela does not run.
     static func decodeReply(_ json: String?, to command: EngineCommand) throws -> EngineReply {
         func decode<Reply: Decodable>(_: Reply.Type) throws -> Reply {
             guard let json else { throw corrupted("The chart sent no reply to \(command).") }
             return try JSONDecoder().decode(Reply.self, from: Data(json.utf8))
         }
-        switch command {
-        case .addIndicator, .addDrawing: return .id(try decode(AddReply.self).id)
-        case .indicatorCatalog: return .catalog(try decode(CatalogReply.self).indicators.map(\.descriptor))
-        default: return .none
+        switch try Operation(command).op.reply {
+        case .none: return .none
+        case .id: return .id(try decode(AddReply.self).id)
+        case .catalog: return .catalog(try decode(CatalogReply.self).indicators.map(\.descriptor))
+        #if DEBUG
+        case .bar: preconditionFailure("No command runs \(Operation.Op.debugLastBar.rawValue).")
+        #endif
         }
     }
 
@@ -221,7 +225,7 @@ enum VelaBridge {
 
     /// The `debugLastBar` operation for `chartkit.perform`. The page runs it only after a debug start.
     static func debugLastBarJSON() -> String {
-        encode(DebugOperation(op: "debugLastBar"))
+        encode(Operation(.debugLastBar))
     }
 
     /// The bar in a `debugLastBar` reply, `{"bar":[time, open, high, low, close, volume?]}`, or `nil` when the
@@ -337,7 +341,7 @@ private nonisolated enum VelaPriceStyle: String, Encodable {
     }
 }
 
-/// A series style as Vela draws it: a price style, plus the candle look for the two candle styles.
+/// A series style as Vela draws it: a price style, plus the candle look of hollow candles.
 private nonisolated struct VelaSeriesStyle {
     /// Vela's candle body settings, applied with `renderer.applyConfig({candles})`.
     struct Candles: Encodable {
@@ -346,14 +350,13 @@ private nonisolated struct VelaSeriesStyle {
     }
 
     let priceStyle: VelaPriceStyle
-    /// `nil` leaves Vela's candle settings as they are.
+    /// Set only for hollow candles. The page puts back the look they replaced when the style changes.
     let candles: Candles?
 
     init(_ style: SeriesStyle) {
-        let filled = Candles(bodyVisible: true, borderVisible: false)
         let (priceStyle, candles): (VelaPriceStyle, Candles?) =
             switch style.name {
-            case .candles: (.candles, filled)
+            case .candles: (.candles, nil)
             case .hollowCandles: (.candles, Candles(bodyVisible: false, borderVisible: true))
             case .bars: (.bars, nil)
             case .heikinAshi: (.heikinashi, nil)
@@ -623,6 +626,13 @@ private nonisolated struct PanesMessage: Decodable {
 private nonisolated struct VelaPane: Decodable {
     enum Kind: String, Decodable {
         case price, study
+
+        @MainActor var kind: Pane.Kind {
+            switch self {
+            case .price: .price
+            case .study: .study
+            }
+        }
     }
 
     let id: String
@@ -634,7 +644,7 @@ private nonisolated struct VelaPane: Decodable {
 
     @MainActor var pane: Pane {
         Pane(
-            id: Pane.ID(rawValue: id), kind: kind == .price ? .price : .study, isCollapsed: collapsed,
+            id: Pane.ID(rawValue: id), kind: kind.kind, isCollapsed: collapsed,
             heightWeight: heightWeight ?? 1, indicators: indicators.map(Indicator.ID.init(rawValue:)))
     }
 }
@@ -704,83 +714,120 @@ private nonisolated enum VelaTheme: Encodable {
 
 /// One `chartkit.perform` operation: the op that runs a command, and its fields in Vela's values.
 private nonisolated struct Operation: Encodable {
-    private enum Field: String, CodingKey {
+    enum Field: String, CodingKey {
         case op, symbol, timeframe, force, priceStyle, candles, theme, from, to, preset, bars, type, inputs, id
         case visible, target, tool, paneId, anchors, locked, direction, collapsed, weight
     }
 
-    private let op: String
+    /// The page operations, by the name `chartkit.perform` runs them under.
+    enum Op: String, Encodable {
+        case setMarket, setPriceStyle, setTheme, indicatorCatalog, addIndicator, updateIndicator, setIndicatorVisible
+        case moveIndicator, removeIndicator, beginDrawing, cancelDrawing, addDrawing, moveDrawing, setDrawingLocked
+        case setDrawingVisible, removeDrawing, removeAllDrawings, undo, redo, movePane, removePane, setPaneCollapsed
+        case setPaneHeightWeight, showRange, showPreset, scroll, scrollToLatest
+        #if DEBUG
+        case debugLastBar
+        #endif
+
+        /// What the page answers with.
+        enum ReplyKind {
+            case none, id, catalog
+            #if DEBUG
+            case bar
+            #endif
+        }
+
+        var reply: ReplyKind {
+            switch self {
+            case .addIndicator, .addDrawing: .id
+            case .indicatorCatalog: .catalog
+            case .setMarket, .setPriceStyle, .setTheme, .updateIndicator, .setIndicatorVisible, .moveIndicator,
+                .removeIndicator, .beginDrawing, .cancelDrawing, .moveDrawing, .setDrawingLocked, .setDrawingVisible,
+                .removeDrawing, .removeAllDrawings, .undo, .redo, .movePane, .removePane, .setPaneCollapsed,
+                .setPaneHeightWeight, .showRange, .showPreset, .scroll, .scrollToLatest:
+                .none
+            #if DEBUG
+            case .debugLastBar: .bar
+            #endif
+            }
+        }
+    }
+
+    let op: Op
     /// A `nil` value leaves its field out.
     private let fields: KeyValuePairs<Field, (any Encodable)?>
 
-    private init(_ op: String, _ fields: KeyValuePairs<Field, (any Encodable)?> = [:]) {
+    init(_ op: Op, _ fields: KeyValuePairs<Field, (any Encodable)?> = [:]) {
         self.op = op
         self.fields = fields
     }
 
     /// Throws `ChartError.Code.unsupported` for a command Vela does not run.
+    ///
+    /// An op without fields is written `Op.name`: a bare `.name` would pick the `EngineCommand` case of the same
+    /// name and call this initializer again.
     @MainActor init(_ command: EngineCommand) throws(ChartError) {
         switch command {
         case .setMarket(let symbol, let timeframe, let force):
-            self.init("setMarket", [.symbol: symbol.description, .timeframe: timeframe.velaValue, .force: force])
+            self.init(.setMarket, [.symbol: symbol.description, .timeframe: timeframe.velaValue, .force: force])
         case .setSeriesStyle(let style):
             let style = VelaSeriesStyle(style)
-            self.init("setPriceStyle", [.priceStyle: style.priceStyle, .candles: style.candles])
+            self.init(.setPriceStyle, [.priceStyle: style.priceStyle, .candles: style.candles])
         case .setTheme(let theme):
-            self.init("setTheme", [.theme: VelaTheme(theme)])
+            self.init(.setTheme, [.theme: VelaTheme(theme)])
         case .indicatorCatalog:
-            self.init("indicatorCatalog")
+            self.init(Op.indicatorCatalog)
         case .addIndicator(let spec):
-            self.init("addIndicator", [.type: spec.kind.rawValue, .inputs: spec.inputs.mapValues(VelaInputValue.init)])
+            self.init(.addIndicator, [.type: spec.kind.rawValue, .inputs: spec.inputs.mapValues(VelaInputValue.init)])
         case .updateIndicator(let id, let inputs):
-            self.init("updateIndicator", [.id: id.rawValue, .inputs: inputs.mapValues(VelaInputValue.init)])
+            self.init(.updateIndicator, [.id: id.rawValue, .inputs: inputs.mapValues(VelaInputValue.init)])
         case .setIndicatorVisible(let id, let isVisible):
-            self.init("setIndicatorVisible", [.id: id.rawValue, .visible: isVisible])
+            self.init(.setIndicatorVisible, [.id: id.rawValue, .visible: isVisible])
         case .moveIndicator(let id, let placement):
-            self.init("moveIndicator", [.id: id.rawValue, .target: MoveTarget(placement)])
+            self.init(.moveIndicator, [.id: id.rawValue, .target: MoveTarget(placement)])
         case .removeIndicator(let id):
-            self.init("removeIndicator", [.id: id.rawValue])
+            self.init(.removeIndicator, [.id: id.rawValue])
         case .beginDrawing(let tool):
-            self.init("beginDrawing", [.tool: tool.rawValue])
+            self.init(.beginDrawing, [.tool: tool.rawValue])
         case .cancelDrawing:
-            self.init("cancelDrawing")
+            self.init(Op.cancelDrawing)
         case .addDrawing(let tool, let anchors, let pane):
-            self.init("addDrawing", [.tool: tool.rawValue, .paneId: pane.rawValue, .anchors: anchors.map(VelaPoint.init)])
+            self.init(.addDrawing, [.tool: tool.rawValue, .paneId: pane.rawValue, .anchors: anchors.map(VelaPoint.init)])
         case .moveDrawing(let id, let anchors):
-            self.init("moveDrawing", [.id: id.rawValue, .anchors: anchors.map(VelaPoint.init)])
+            self.init(.moveDrawing, [.id: id.rawValue, .anchors: anchors.map(VelaPoint.init)])
         case .setDrawingLocked(let id, let isLocked):
-            self.init("setDrawingLocked", [.id: id.rawValue, .locked: isLocked])
+            self.init(.setDrawingLocked, [.id: id.rawValue, .locked: isLocked])
         case .setDrawingVisible(let id, let isVisible):
-            self.init("setDrawingVisible", [.id: id.rawValue, .visible: isVisible])
+            self.init(.setDrawingVisible, [.id: id.rawValue, .visible: isVisible])
         case .removeDrawing(let id):
-            self.init("removeDrawing", [.id: id.rawValue])
+            self.init(.removeDrawing, [.id: id.rawValue])
         case .removeAllDrawings:
-            self.init("removeAllDrawings")
+            self.init(Op.removeAllDrawings)
         case .undoDrawing:
-            self.init("undo")
+            self.init(.undo)
         case .redoDrawing:
-            self.init("redo")
+            self.init(.redo)
         case .movePane(let id, let direction):
             let direction =
                 switch direction {
                 case .up: "up"
                 case .down: "down"
                 }
-            self.init("movePane", [.id: id.rawValue, .direction: direction])
+            self.init(.movePane, [.id: id.rawValue, .direction: direction])
         case .removePane(let id):
-            self.init("removePane", [.id: id.rawValue])
+            self.init(.removePane, [.id: id.rawValue])
         case .setPaneCollapsed(let id, let isCollapsed):
-            self.init("setPaneCollapsed", [.id: id.rawValue, .collapsed: isCollapsed])
+            self.init(.setPaneCollapsed, [.id: id.rawValue, .collapsed: isCollapsed])
         case .setPaneHeightWeight(let id, let weight):
-            self.init("setPaneHeightWeight", [.id: id.rawValue, .weight: weight])
+            self.init(.setPaneHeightWeight, [.id: id.rawValue, .weight: weight])
         case .showRange(let range):
-            self.init("showRange", [.from: range.start.velaTime, .to: range.end.velaTime])
+            self.init(.showRange, [.from: range.start.velaTime, .to: range.end.velaTime])
         case .showPreset(let preset):
-            self.init("showPreset", [.preset: preset.rawValue])
+            self.init(.showPreset, [.preset: preset.rawValue])
         case .scroll(let bars):
-            self.init("scroll", [.bars: bars])
+            self.init(.scroll, [.bars: bars])
         case .scrollToLatest:
-            self.init("scrollToLatest")
+            self.init(Op.scrollToLatest)
         case .snapshot, .restore:
             throw ChartError(code: .unsupported, message: "The Vela engine does not take or restore snapshots.")
         }
@@ -809,10 +856,6 @@ private nonisolated struct Operation: Encodable {
 }
 
 #if DEBUG
-private nonisolated struct DebugOperation: Encodable {
-    let op: String
-}
-
 private nonisolated struct DebugLastBarReply: Decodable {
     let bar: [Double]?
 }

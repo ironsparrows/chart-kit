@@ -7,6 +7,11 @@
   let nextSubscription = 1;
   let workspace = null;
   let chart = null;
+  // The newest bar time handed to Vela for each market, by `marketKey`.
+  const newestBarTimes = new Map();
+  // The candle look hollow candles replaced, while they are on.
+  let candlesBeforeHollow = null;
+  let applyingPriceStyle = false;
   // Operations for tests, registered only when Swift starts a debug build.
   let debugOperations = {};
 
@@ -30,6 +35,14 @@
     return volume === undefined ? { time, open, high, low, close } : { time, open, high, low, close, volume };
   }
 
+  function marketKey(provider, ticker, timeframe) {
+    return `${provider}|${ticker}|${timeframe}`;
+  }
+
+  function noteNewestBar(key, time) {
+    if (time !== undefined) newestBarTimes.set(key, Math.max(time, newestBarTimes.get(key) ?? time));
+  }
+
   // One Vela data provider per Swift source. Every request goes to Swift under the source's name.
   function makeProvider(source) {
     const name = source.name;
@@ -47,7 +60,10 @@
           const { finest, default: suggested } = reply.unavailable;
           throw new Vela.DataUnavailableError({ reason: 'timeframe', finest, default: suggested });
         }
-        return unwrap(reply).bars.map(expandBar);
+        const bars = unwrap(reply).bars.map(expandBar);
+        // Swift sends bars sorted by time.
+        noteNewestBar(marketKey(name, ticker, timeframe), bars.at(-1)?.time);
+        return bars;
       },
       async listSymbols() {
         return unwrap(await post({ kind: 'symbols', source: name })).symbols;
@@ -57,7 +73,11 @@
       },
       subscribe(ticker, timeframe, onBar) {
         const id = nextSubscription++;
-        subscriptions.set(id, onBar);
+        const key = marketKey(name, ticker, timeframe);
+        subscriptions.set(id, (bar) => {
+          noteNewestBar(key, bar.time);
+          onBar(bar);
+        });
         post({ kind: 'subscribe', id, source: name, ticker, timeframe });
         return () => {
           subscriptions.delete(id);
@@ -74,7 +94,11 @@
       post({ kind: 'market:changed', symbol: event.symbol, timeframe: event.timeframe });
       listsChanged('indicators', 'drawings', 'panes');
     });
-    chart.on('priceStyle:change', (event) => post({ kind: 'priceStyle:change', from: event.from, to: event.to }));
+    chart.on('priceStyle:change', (event) => {
+      // A style picked in Vela's own menu leaves hollow candles.
+      if (!applyingPriceStyle) queueMicrotask(restoreCandles);
+      post({ kind: 'priceStyle:change', from: event.from, to: event.to });
+    });
     chart.renderer.onCrosshairMove((event) => postCrosshair(event));
     chart.renderer.onClick((event) => post({ kind: 'tap', time: event.time, price: event.price, paneId: event.paneId }));
     chart.on('viewport:changed', postVisibleRange);
@@ -189,10 +213,27 @@
     return pane;
   }
 
-  // Hollow candles are Vela's candles with `candles: {bodyVisible: false, borderVisible: true}`.
+  // Hollow candles are Vela's candles with `candles: {bodyVisible: false, borderVisible: true}`. The look they
+  // replace comes back when the series leaves them; every other style leaves the candle look alone.
   function applyPriceStyle({ priceStyle, candles }) {
-    chart.renderer.set('priceStyle', priceStyle);
-    if (candles !== undefined) chart.renderer.applyConfig({ candles });
+    applyingPriceStyle = true;
+    try {
+      chart.renderer.set('priceStyle', priceStyle);
+    } finally {
+      applyingPriceStyle = false;
+    }
+    if (candles === undefined) return restoreCandles();
+    if (candlesBeforeHollow === null) {
+      const { bodyVisible, borderVisible } = chart.renderer.getConfig().candles;
+      candlesBeforeHollow = { bodyVisible, borderVisible };
+    }
+    chart.renderer.applyConfig({ candles });
+  }
+
+  function restoreCandles() {
+    if (candlesBeforeHollow === null) return;
+    chart.renderer.applyConfig({ candles: candlesBeforeHollow });
+    candlesBeforeHollow = null;
   }
 
   // Each operation takes the payload Swift sent and returns its reply, or nothing.
@@ -217,12 +258,14 @@
       const visibleBars = (range.to - range.from) / Vela.timeframeToMs(chart.market.timeframe) + 1;
       chart.panBy(bars / visibleBars);
     },
-    // Keeps the visible width and ends it now; Vela stops the range at the newest bar.
+    // Keeps the visible width and ends it at the newest bar handed to Vela.
     scrollToLatest() {
       const range = chart.getVisibleRange();
       if (range === null) return;
-      const now = Date.now();
-      chart.setVisibleRange({ from: now - (range.to - range.from), to: now });
+      const { provider, symbol, timeframe } = chart.market;
+      const newest = newestBarTimes.get(marketKey(provider, symbol.slice(symbol.indexOf(':') + 1), timeframe));
+      if (newest === undefined) return;
+      chart.setVisibleRange({ from: newest - (range.to - range.from), to: newest });
     },
     async indicatorCatalog() {
       const available = await chart.availableNativeIndicators();
