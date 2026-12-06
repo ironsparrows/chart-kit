@@ -68,4 +68,21 @@ struct BarAggregatorTests {
         #expect(third == Bar(time: monday, open: 100, high: 105, low: 98, close: 98, volume: 6))
         #expect(next == Bar(time: monday.addingTimeInterval(60), open: 99, high: 99, low: 99, close: 99, volume: 1))
     }
+
+    @Test
+    func `a seeded bar is extended by the next trade in its bucket`() {
+        var aggregator = BarAggregator()
+        aggregator.seed(Bar(time: monday, open: 100, high: 110, low: 90, close: 105, volume: 10))
+        let bar = aggregator.apply(trade: 120, size: 2, at: monday.addingTimeInterval(30), timeframe: .oneMinute)
+        #expect(bar == Bar(time: monday, open: 100, high: 120, low: 90, close: 120, volume: 12))
+    }
+
+    @Test
+    func `a seed older than the forming bar is ignored`() {
+        var aggregator = BarAggregator()
+        _ = aggregator.apply(trade: 100, size: 1, at: monday.addingTimeInterval(60), timeframe: .oneMinute)
+        aggregator.seed(Bar(time: monday, open: 1, high: 1, low: 1, close: 1, volume: 1))
+        let bar = aggregator.apply(trade: 101, size: 1, at: monday.addingTimeInterval(70), timeframe: .oneMinute)
+        #expect(bar.open == 100)
+    }
 }

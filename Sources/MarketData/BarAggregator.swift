@@ -48,6 +48,12 @@ package struct BarAggregator: Sendable {
         return bar
     }
 
+    /// Replaces the forming bar with `bar`, such as one fetched from REST, unless the forming bar is newer.
+    package mutating func seed(_ bar: Bar) {
+        if let forming, forming.time > bar.time { return }
+        forming = bar
+    }
+
     private static func sum(_ a: Double?, _ b: Double?) -> Double? {
         (a == nil && b == nil) ? nil : (a ?? 0) + (b ?? 0)
     }

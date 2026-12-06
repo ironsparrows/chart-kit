@@ -9,6 +9,7 @@ let package = Package(
         .library(name: "ChartKitCore", targets: ["ChartKitCore"]),
         .library(name: "ChartKit", targets: ["ChartKit"]),
         .library(name: "BinanceMarketData", targets: ["BinanceMarketData"]),
+        .library(name: "CoinbaseMarketData", targets: ["CoinbaseMarketData"]),
     ],
     dependencies: [
         .package(url: "https://github.com/pointfreeco/swift-snapshot-testing", from: "1.18.0"),
@@ -40,6 +41,17 @@ let package = Package(
                 "MarketData",
                 .product(name: "InlineSnapshotTesting", package: "swift-snapshot-testing"),
             ],
+            swiftSettings: swiftSettings(isolatedToMainActor: false)
+        ),
+        .target(
+            name: "CoinbaseMarketData",
+            dependencies: ["ChartKitCore", "MarketData"],
+            swiftSettings: swiftSettings(isolatedToMainActor: false)
+        ),
+        .testTarget(
+            name: "CoinbaseMarketDataTests",
+            dependencies: ["CoinbaseMarketData", "ChartKitTestSupport"],
+            resources: [.copy("Fixtures")],
             swiftSettings: swiftSettings(isolatedToMainActor: false)
         ),
         .testTarget(
