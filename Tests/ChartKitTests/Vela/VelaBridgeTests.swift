@@ -257,3 +257,12 @@ struct VelaBridgeTests {
         return String(decoding: data, as: UTF8.self)
     }
 }
+
+private extension VelaBridge {
+    /// `info` as Vela's symbol info object: the `info` of the reply to a symbol info request.
+    static func symbolInfoJSON(_ info: SymbolInfo) -> String {
+        let reply = symbolInfoReplyJSON(info), prefix = #"{"info":"#
+        precondition(reply.hasPrefix(prefix) && reply.hasSuffix("}"), "Unexpected reply \(reply).")
+        return String(reply.dropFirst(prefix.count).dropLast())
+    }
+}

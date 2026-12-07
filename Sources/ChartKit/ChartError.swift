@@ -6,6 +6,9 @@ public struct ChartError: Error, Sendable, Equatable {
     public let message: String
 
     /// Creates an error of `code` described by `message`.
+    ///
+    /// ChartKit's methods throw `ChartError` alone, so a test double standing in for them builds its errors with
+    /// this.
     public init(code: Code, message: String) {
         self.code = code
         self.message = message

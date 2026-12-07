@@ -274,11 +274,6 @@ enum VelaBridge {
         encode(SymbolInfoReply(info: info.map(VelaSymbolInfo.init)))
     }
 
-    /// `info` as Vela's symbol info object.
-    static func symbolInfoJSON(_ info: SymbolInfo) -> String {
-        encode(VelaSymbolInfo(info))
-    }
-
     #if DEBUG
     // MARK: - Debug
 
@@ -313,14 +308,6 @@ enum VelaBridge {
             volume: row.count == 6 ? row[5] : nil)
     }
     #endif
-
-    // MARK: - Timeframes
-
-    /// The Vela value of `timeframe`, such as `"60"` for one hour.
-    static func timeframe(_ timeframe: Timeframe) -> String { timeframe.velaValue }
-
-    /// The timeframe a Vela value names, or `nil` for one ChartKit cannot express.
-    static func timeframe(_ value: String) -> Timeframe? { Timeframe(velaValue: value) }
 
     // MARK: - Conversions
 

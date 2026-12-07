@@ -4,9 +4,9 @@
 /// values even though they span the same time.
 public struct Timeframe: Hashable, Sendable, Codable {
     /// How many units one bar spans. Always positive.
-    public var value: Int
+    public let value: Int
     /// The unit `value` counts.
-    public var unit: Unit
+    public let unit: Unit
 
     /// Creates a timeframe. `value` must be positive.
     public init(value: Int, unit: Unit) {

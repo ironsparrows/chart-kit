@@ -55,8 +55,8 @@ public enum IndicatorValue: Hashable, Sendable, Codable {
 
 /// The price an indicator reads from each bar.
 public struct PriceSource: Hashable, Sendable {
-    /// The label the chart shows for the source.
-    public let rawValue: String
+    /// The label the chart shows for the source, which its indicators take as the input's value.
+    let rawValue: String
 
     private init(_ rawValue: String) {
         self.rawValue = rawValue
@@ -159,6 +159,9 @@ public struct Indicator: Identifiable, Hashable, Sendable {
 /// One adjustable input of an indicator.
 public struct IndicatorInput: Hashable, Sendable {
     /// How an input is edited.
+    ///
+    /// Compare a kind with ``int``, ``double``, ``string``, ``bool`` or ``color``. A choice is none of those and
+    /// lists its ``options``.
     public struct Kind: Hashable, Sendable {
         private enum Storage: Hashable, Sendable {
             case int, double, string, bool, color
@@ -184,6 +187,11 @@ public struct IndicatorInput: Hashable, Sendable {
 
         /// One of `options`.
         public static func choice(_ options: [String]) -> Kind { Kind(.choice(options)) }
+
+        /// The values a choice offers, in the chart's order, or `nil` for any other kind.
+        public var options: [String]? {
+            if case .choice(let options) = storage { options } else { nil }
+        }
     }
 
     /// The key used in `IndicatorSpec.inputs`.

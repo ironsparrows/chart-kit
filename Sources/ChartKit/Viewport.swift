@@ -2,8 +2,8 @@ public import Foundation
 
 /// A named span of time to bring into view.
 public struct VisibleRangePreset: Hashable, Sendable {
-    /// The label the chart shows for the preset.
-    public let rawValue: String
+    /// The label the chart shows for the preset, which also names it to the chart.
+    let rawValue: String
 
     private init(_ rawValue: String) {
         self.rawValue = rawValue
