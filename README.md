@@ -23,8 +23,8 @@ Add the package with Swift Package Manager and depend on the `ChartKit` product:
 
 ```swift
 dependencies: [
-    // Replace OWNER with the repository's owner, and `branch: "main"` with `from:` a version once one is tagged.
-    .package(url: "https://github.com/OWNER/chart-kit.git", branch: "main"),
+    // Replace `branch: "main"` with `from:` a version once one is tagged.
+    .package(url: "https://github.com/ironsparrows/chart-kit.git", branch: "main"),
 ],
 targets: [
     .target(name: "MyApp", dependencies: [.product(name: "ChartKit", package: "chart-kit")]),
