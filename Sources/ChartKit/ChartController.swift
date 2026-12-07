@@ -10,10 +10,16 @@ import OSLog
 @MainActor @Observable
 public final class ChartController {
     /// The symbol on show.
+    ///
+    /// Setting it switches the chart to the new market. Commands sent after it wait until that market's first load
+    /// ends, so a slow data source holds them up. Setting `symbol` and then `timeframe` loads two markets: the new
+    /// symbol at the old timeframe, then at the new one.
     public var symbol: Symbol {
         didSet { if symbol != oldValue { marketDidChange() } }
     }
     /// The timeframe on show.
+    ///
+    /// Setting it switches the chart to the new market, as setting `symbol` does.
     public var timeframe: Timeframe {
         didSet { if timeframe != oldValue { marketDidChange() } }
     }
@@ -22,6 +28,9 @@ public final class ChartController {
         didSet { if seriesStyle != oldValue { send(.setSeriesStyle(seriesStyle)) } }
     }
     /// The chart's look.
+    ///
+    /// A theme the user picks in the chart's own settings dialog is not reported, so this keeps the last theme set
+    /// here.
     public var theme: ChartTheme {
         didSet { if theme != oldValue { send(.setTheme(theme.resolved(isDark: isDark))) } }
     }
@@ -200,6 +209,9 @@ public final class ChartController {
 
     /// Starts the engine and loads the chart's web content without waiting for a view, so the first frame
     /// is ready sooner once the chart appears. Calling it again, or calling `start()` afterwards, does nothing more.
+    ///
+    /// It returns before the start begins, so a command sent right after it may throw `ChartError.Code.notStarted`.
+    /// Await `start()` instead when the next line sends a command.
     public func prepare() {
         Task { await start() }
     }
@@ -371,7 +383,7 @@ public final class ChartController {
         send(.setMarket(symbol, timeframe, force: true))
     }
 
-    /// Runs `command` after the commands queued before it and returns its reply.
+    /// Runs `command` after the commands queued before it, ignoring its reply.
     func perform(_ command: EngineCommand) async throws(ChartError) {
         _ = try await run(command)
     }

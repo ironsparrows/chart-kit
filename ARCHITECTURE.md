@@ -80,10 +80,11 @@ The controller sends commands through one queue, so they run in the order they w
 
 1. records the session and posts `load:start`;
 2. builds `new Vela.VelaWorkspace('#chart', …)` with `layout: false`, `persist: false`, `live: true` and a top bar without the alerts bell and the layout picker. It registers no providers yet, so the first load waits;
-3. replaces the workspace's `downloadScreenshot` and the drawing controller's `copy` and `paste` (see Screenshots and Clipboard);
-4. turns on `chart.drawings.setClearOnSymbolChange(true)`, applies the price style and attaches its event listeners;
+3. replaces the workspace's `downloadScreenshot` and the drawing controller's `copy` and `paste` (see Screenshots and Clipboard), and the chart's `setMarket` on the instance (see Older history);
+4. turns on `chart.drawings.setClearOnSymbolChange(true)`, applies the price style and attaches its event listeners, including the `load:start` and `history:complete` listeners that follow each market's history;
 5. restores the snapshot, if any. A document that fails to restore is reported as a `jsError` and the start goes on without it, so a bad saved state cannot fail every launch;
-6. registers one provider per source with `chart.data.registerProvider(name, provider)`, which starts the waiting load. A restored chart therefore asks for its restored market first.
+6. registers one provider per source with `chart.data.registerProvider(name, provider)`, which starts the waiting load. A restored chart therefore asks for its restored market first;
+7. attaches a `load:start` listener that ends, with a 0-bar `load:end`, every later load of a market no provider serves (see Bars and data errors).
 
 `start` replies `{"restored": true}` when it restored the snapshot, and `{"restored": false}` without one or when the snapshot failed to restore, which tells the controller to start fresh and keep the stored snapshot.
 
@@ -112,7 +113,9 @@ The controller sends commands through one queue, so they run in the order they w
 | `restore` | `restore` | applies a snapshot document | none |
 | `screenshot` | `screenshot` | `workspace.screenshot()` | `{png}` |
 
-An op naming an indicator, drawing, pane, indicator type or drawing tool that does not exist throws on the page, and Swift sees `ChartError(code: .engine)`. A command holding a number that is not finite is never sent: it throws `ChartError(code: .unsupported)`. An unknown op throws `Unknown operation <op>`. DEBUG builds also register `debugLastBar` and `debugClickScreenshot` for tests.
+An op naming an indicator, drawing, pane, indicator type or drawing tool that does not exist throws on the page, and Swift sees `ChartError(code: .engine)`. A command holding a number that is not finite is never sent: it throws `ChartError(code: .unsupported)`. An unknown op throws `Unknown operation <op>`. DEBUG builds also register `debugLastBar`, `debugBarCount` and `debugClickScreenshot` for tests.
+
+`setMarket` with `force: true` loads the market on show again. `ChartView`'s Retry button over a chart with no data sends it, so the source is asked again without restarting the web content.
 
 ### Live bars
 
@@ -127,7 +130,7 @@ An op naming an indicator, drawing, pane, indicator type or drawing tool that do
 | `symbolInfo` | Vela asks about one symbol | replies `{info}` with Vela's keys, or `{}` |
 | `subscribe`, `unsubscribe` | Vela opens or closes a live subscription | opens or cancels the source's `liveBars` stream |
 | `load:start`, `load:end` | a load begins or ends | the phase moves to loading, then to ready or no data |
-| `ready` | the requested market has loaded and Vela is ready | the start ends; `initialIndicators` may be added |
+| `ready` | the requested market has loaded and Vela is ready, posted just after that load's `load:end` | the start ends; `initialIndicators` may be added |
 | `market:changed` | the symbol or timeframe changed | updates `symbol` and `timeframe` |
 | `priceStyle:change` | the user picked a style in Vela's menu, or a restore landed | updates `seriesStyle` |
 | `viewport:changed`, `crosshair` | at most once per animation frame, with a 100 ms fallback for a hidden page | updates `visibleRange`; feeds `crosshairMoves()` |
@@ -145,7 +148,7 @@ A message with an unknown `kind`, malformed JSON or a missing field is logged an
 - A bar travels as the row `[time, open, high, low, close, volume]`, and a bar without volume as five numbers. History and pushes alike are sorted by time, keep the last bar for each opening time and drop any bar with a value that is not finite.
 - `MarketDataError.timeframeUnavailable` becomes `{unavailable}`, which the page throws as `Vela.DataUnavailableError({reason: 'timeframe', finest, default})`. Vela ends the load and may switch to `default`.
 - Any other error becomes `{error}`, which Vela reads as an empty answer. Swift also reports it through `dataSourceErrors()` and records the market as failed for the load under way. A load that ends with no bars ends in `.noData` when its market failed or names a source the chart does not have, and in `.ready` otherwise: an empty answer without an error is a valid, empty chart.
-- Vela holds the load of a market no provider serves until one registers. The page ends such a load itself, with no bars, so a chart on an unknown source still reaches `ready`.
+- Vela holds the load of a market no provider serves until one registers. The page ends such a load itself, with no bars, so a chart on an unknown source still reaches `ready`. Vela posts no `market:changed` for such a market, since it never lands, so the engine reports the market change itself at the end of that load, and a restore or a start onto a missing source still updates `symbol` and `timeframe`.
 
 ### Older history
 
@@ -207,8 +210,8 @@ The bridge depends on these parts of Vela:
 - **Screenshots:** the instance method `workspace.downloadScreenshot`, called by the screenshot button, the More menu entry and `mod+alt+s`.
 - **Clipboard:** `chart.drawings.ctrl` with `copy(ids)`, `paste()` and the `clipboard` array, and the `Vela.reviveDrawing` export.
 - **Data:** `chart.data.registerProvider(name, provider)`, with the first load waiting until a provider that serves the symbol registers; `chart.data.resolve(symbol)` returning `null` for a market no provider serves; the provider shape `info()`, `getBars(ticker, timeframe, {from, to, limit})`, `listSymbols()`, `getSymbolInfo(ticker)`, `resolveSymbolIcon(symbol)` and `subscribe(ticker, timeframe, onBar)` returning an unsubscribe function; `Vela.DataUnavailableError`; other provider errors read as empty answers.
-- **Market and readiness:** `chart.market`, `chart.setMarket({symbol, timeframe, force})`, replaced on the instance as Older history says, whose promise does not settle for a market no provider serves, and `chart.ready()`, which resolves when a restored market supersedes the waiting first load and never for a first load no provider serves.
-- **Load events:** `load:start`, fired inside the workspace constructor before any listener can attach, and `load:end` with `{symbol, timeframe, bars}`, including the 0-bar end of an unresolved first load.
+- **Market and readiness:** `chart.market`, `chart.setMarket({symbol, timeframe, force})`, replaced on the instance as Older history says, whose promise does not settle for a market no provider serves and which loads the market on show again with `force: true`, and `chart.ready()`, which resolves when a restored market supersedes the waiting first load and never for a first load no provider serves. Vela keeps the `SOURCE:TICKER` spelling, the provider name before the colon, in `chart.market.symbol` and in event payloads; the page's `symbolKey` and `drawingsBySymbol` depend on it.
+- **Load events:** `load:start`, fired inside the workspace constructor before any listener can attach, and `load:end` with `{symbol, timeframe, bars}`, including the 0-bar end of an unresolved first load. `load:start` fires with `{symbol, timeframe}` on every switch, a switch to a market no provider serves included, which never reaches `load:end`; the listener that ends such loads depends on it.
 - **Older history:**
   - `chart.setMarket({bars})` with only `bars` changed deepens the loaded market in place, through `extendDepth` and `backfillHistory`. It pages `getBars` with `{to: oldest, limit}` and keeps the view. It posts no `load:start`, `load:end` or `market:changed`. A depth below the bars held trims the oldest bars, and the depth last asked for is ignored.
   - `chart.setMarket` switching market on `force`, `data`, or a changed `symbol`, `timeframe` or `session`, and keeping `market.bars` for the next market unless the call passes `bars`.
@@ -226,7 +229,7 @@ The bridge depends on these parts of Vela:
 - **Indicators and panes:** `chart.availableNativeIndicators()` with `supported`, `Vela.getNativeIndicator(type, chart.i18n).inputsSchema()`, `chart.addNativeIndicator(type, {inputs})`, `chart.indicators()` handles with `nativeType`, `inputs`, `inputValues()`, `setInputs`, `setVisible` and `remove`, and `chart.panes` with `list()`, `moveIndicator`, `move`, `remove`, `collapse` and `setHeightWeight`.
 - **Drawings:** `chart.drawings` with `setClearOnSymbolChange`, `toJSON()`, `fromJSON()` clearing the undo history, `all()`, `add`, `update`, `lock`, `show`, `remove`, `clear`, `undo`, `redo`, `setTool` and `getTool`, and `Vela.getDrawingType(tool)`.
 - **The page:** the bundle runs under the page's Content-Security-Policy, with no network, workers, wasm or fonts, and the attribution link still points to `velacharts.dev`.
-- **Debug only:** `chart.orchestrator.rawBars`, `chart.historyComplete()`, `chart.data.providerInstance(name)` returning the registered provider object, and the `.vela-widget-screenshot` button class, which the engine tests use.
+- **Debug only:** `chart.orchestrator.rawBars`, `chart.historyComplete()`, `chart.data.providerInstance(name)` returning the registered provider object, and the `.vela-widget-screenshot` button class, which the engine tests use. The engine tests also check every `DrawingTool` against `Vela.getDrawingType` and every `VisibleRangePreset` against `chart.setVisibleRangePreset`.
 
 ## Tests
 

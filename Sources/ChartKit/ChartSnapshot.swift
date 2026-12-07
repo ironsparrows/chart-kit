@@ -1,6 +1,7 @@
 import Foundation
 
-/// A chart's saved state: indicators, drawings, layout and viewport, as its engine describes them.
+/// A chart's saved state: market, series style, indicators, drawings and layout, as its engine describes them. The
+/// visible range is not restored; a restored chart opens on its newest bars.
 ///
 /// A snapshot encodes as readable JSON. Only the engine that produced it can restore it.
 public struct ChartSnapshot: Codable, Sendable, Equatable {

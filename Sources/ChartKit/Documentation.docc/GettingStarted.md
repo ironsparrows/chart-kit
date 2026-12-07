@@ -87,7 +87,7 @@ Commands are grouped by area: ``ChartController/indicators``, ``ChartController/
 
 ### Follow the chart's phase
 
-``ChartController/phase`` says where the chart is in loading its data. ``ChartView`` shows a progress indicator while it is ``ChartPhase/starting`` or ``ChartPhase/loading``. When the market has no bars because its source failed, the phase is ``ChartPhase/noData`` and the view offers a Retry button. When the chart cannot run at all, the phase is ``ChartPhase/failed(_:)`` and the view offers a Reload button. Both buttons call ``ChartController/reload()``.
+``ChartController/phase`` says where the chart is in loading its data. ``ChartView`` shows a progress indicator while it is ``ChartPhase/starting`` or ``ChartPhase/loading``. When the market has no bars because its source failed, the phase is ``ChartPhase/noData`` and the view offers a Retry button. When the chart cannot run at all, the phase is ``ChartPhase/failed(_:)`` and the view offers a Reload button. Retry asks the data source for the market again; Reload calls ``ChartController/reload()``, which restarts the chart.
 
 ### Listen to events
 

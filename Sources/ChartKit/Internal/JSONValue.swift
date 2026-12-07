@@ -17,7 +17,8 @@ enum JSONValue: Codable, Sendable, Hashable {
     var jsonData: Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        // Every case encodes, except non-finite numbers, which become null.
+        // Only a number that is not finite fails to encode, and then the whole document becomes null. Documents come
+        // from parsed JSON, and commands holding such numbers are refused before they get here.
         return (try? encoder.encode(self)) ?? Data("null".utf8)
     }
 

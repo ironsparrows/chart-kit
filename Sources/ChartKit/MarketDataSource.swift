@@ -16,7 +16,9 @@ public protocol MarketDataSource: Sendable {
 
     /// Fetches historical bars, oldest first.
     ///
-    /// Throws `MarketDataError` when the symbol or timeframe cannot be served.
+    /// Throws `MarketDataError` when the symbol or timeframe cannot be served. A market switch waits for the first
+    /// call for its market to return, and the chart's later commands wait behind the switch, so give requests a
+    /// timeout.
     func bars(for request: BarRequest) async throws -> [Bar]
 
     /// Streams updates to the forming bar and each new bar as it opens.
