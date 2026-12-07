@@ -12,6 +12,14 @@ extension ChartControllerTests {
             #expect(engine.commands == [.setMarket("BINANCE:BTCUSDT", .fourHours, force: false)])
         }
 
+        @Test func `retrying the market forces a load of the current one`() async {
+            let (controller, engine) = await ChartControllerTests.started()
+            controller.reloadMarket()
+            await engine.settle()
+            #expect(engine.commands == [.setMarket("BINANCE:BTCUSDT", .oneHour, force: true)])
+            #expect(engine.startCount == 1)
+        }
+
         @Test func `setting the same value sends nothing`() async {
             let (controller, engine) = await ChartControllerTests.started()
             controller.timeframe = .oneHour

@@ -1,5 +1,9 @@
+public import Foundation
+
 /// A failure the chart reports: loading its web content, the engine, or an unsupported request.
-public struct ChartError: Error, Sendable, Equatable {
+///
+/// Its `localizedDescription` is its `message`.
+public struct ChartError: LocalizedError, Sendable, Equatable {
     /// What kind of failure this is.
     public let code: Code
     /// A readable description of what went wrong.
@@ -13,6 +17,9 @@ public struct ChartError: Error, Sendable, Equatable {
         self.code = code
         self.message = message
     }
+
+    /// The error's `message`.
+    public var errorDescription: String? { message }
 
     /// The kind of a `ChartError`. New kinds can be added without breaking `switch` statements.
     public struct Code: Hashable, Sendable {

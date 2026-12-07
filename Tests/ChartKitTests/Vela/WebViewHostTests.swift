@@ -40,6 +40,18 @@ import WebKit
         #expect(fetched as? String == "blocked")
     }
 
+    @Test func `the page forbids a base address and form submissions`() async throws {
+        let host = Probe().makeHost()
+        defer { host.teardown() }
+        try await host.load()
+
+        let policy = try await host.webView.callAsyncJavaScript(
+            "return document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]').content", contentWorld: .page)
+        let directives = (policy as? String)?.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+        #expect(directives?.contains("base-uri 'none'") == true)
+        #expect(directives?.contains("form-action 'none'") == true)
+    }
+
     @Test func `a page message reaches Swift and its reply returns`() async throws {
         let probe = Probe()
         let host = probe.makeHost()
@@ -125,8 +137,7 @@ import WebKit
             weakView = host.webView
             host.teardown()
         }
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(weakView == nil)
+        try await until(timeout: .seconds(5)) { weakView == nil }
     }
 
     @Test func `a killed web content process is reported`() async throws {

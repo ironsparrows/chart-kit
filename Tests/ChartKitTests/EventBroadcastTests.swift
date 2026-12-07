@@ -5,7 +5,7 @@ import Testing
 @Suite("Event broadcast", .timeLimit(.minutes(1)))
 @MainActor struct EventBroadcastTests {
     @Test func `two consumers both receive every element`() async {
-        let broadcast = EventBroadcast<Int>()
+        let broadcast = EventBroadcast<Int>(keepingNewest: 10)
         let first = broadcast.stream()
         let second = broadcast.stream()
         broadcast.yield(1)
@@ -19,8 +19,19 @@ import Testing
         #expect(b == [1, 2])
     }
 
+    @Test(arguments: [(1, [5]), (3, [3, 4, 5])])
+    func `a consumer that falls behind keeps only the newest elements`(limit: Int, kept: [Int]) async {
+        let broadcast = EventBroadcast<Int>(keepingNewest: limit)
+        let stream = broadcast.stream()
+        for value in 1...5 { broadcast.yield(value) }
+        broadcast.finish()
+        var received: [Int] = []
+        for await value in stream { received.append(value) }
+        #expect(received == kept)
+    }
+
     @Test func `a cancelled consumer is removed`() async {
-        let broadcast = EventBroadcast<Int>()
+        let broadcast = EventBroadcast<Int>(keepingNewest: 1)
         let stream = broadcast.stream()
         let task = Task { for await _ in stream {} }
         #expect(broadcast.subscriberCount == 1)
@@ -31,7 +42,7 @@ import Testing
     }
 
     @Test func `finishing removes every consumer`() {
-        let broadcast = EventBroadcast<Int>()
+        let broadcast = EventBroadcast<Int>(keepingNewest: 1)
         _ = broadcast.stream()
         _ = broadcast.stream()
         broadcast.finish()

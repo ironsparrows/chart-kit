@@ -56,7 +56,7 @@ The controller sends commands through one queue, so they run in the order they w
 ## The web view
 
 - The page is `chartkit://bundle/chart.html`. `BundleSchemeHandler` serves only `chart.html`, `chartkit-bridge.js` and `vela-bundle.min.js` from `bundle`, and symbol icons from `icons`. Any other address is a 404.
-- The page's Content-Security-Policy is `default-src 'none'; script-src chartkit:; style-src 'unsafe-inline'; img-src data: chartkit:; font-src data:; connect-src 'none'`. Vela's UI needs the inline styles.
+- The page's Content-Security-Policy is `default-src 'none'; script-src chartkit:; style-src 'unsafe-inline'; img-src data: chartkit:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'`. Vela's UI needs the inline styles.
 - Only `chartkit:` navigations load. A link the user follows to `https://velacharts.dev` or one of its subdomains, which is Vela's attribution mark, goes to `ChartConfiguration.openURL`. Every other navigation is cancelled, and no window ever opens.
 - Swift never builds JavaScript by joining strings. Values travel as `callAsyncJavaScript` arguments.
 - The web view is inspectable only in DEBUG builds.

@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 
 /// Where a chart gets its bars. Apps implement `name` and `bars(for:)`; everything else has a default.
 public protocol MarketDataSource: Sendable {
@@ -76,9 +76,20 @@ extension MarketDataSource {
 }
 
 /// Why a source cannot serve a request. Closed: apps throw it and only ChartKit switches over it.
-public enum MarketDataError: Error, Sendable, Equatable {
+public enum MarketDataError: LocalizedError, Sendable, Equatable {
     /// The source has nothing at the requested timeframe; `suggested` is one it can serve.
     case timeframeUnavailable(finest: Timeframe, suggested: Timeframe?)
     /// The source does not know the symbol.
     case symbolNotFound(Symbol)
+
+    /// A sentence that names the timeframe or symbol the source cannot serve.
+    public var errorDescription: String? {
+        switch self {
+        case .timeframeUnavailable(let finest, let suggested):
+            let offer = suggested.map { " Try \($0.abbreviation)." } ?? ""
+            return "The source has no bars at this timeframe; the finest it serves is \(finest.abbreviation).\(offer)"
+        case .symbolNotFound(let symbol):
+            return "The source does not know the symbol \(symbol)."
+        }
+    }
 }

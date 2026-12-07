@@ -46,9 +46,12 @@ public final class ChartController {
     /// The chart's scroll and zoom.
     public var viewport: ChartViewport { ChartViewport(controller: self) }
 
-    @ObservationIgnored private let crosshairBroadcast = EventBroadcast<Crosshair?>()
-    @ObservationIgnored private let tapBroadcast = EventBroadcast<ChartTap>()
-    @ObservationIgnored private let failureBroadcast = EventBroadcast<DataSourceFailure>()
+    @ObservationIgnored private let crosshairBroadcast = EventBroadcast<Crosshair?>(keepingNewest: 1)
+    @ObservationIgnored private let tapBroadcast = EventBroadcast<ChartTap>(keepingNewest: ChartController.eventBuffer)
+    @ObservationIgnored private let failureBroadcast = EventBroadcast<DataSourceFailure>(
+        keepingNewest: ChartController.eventBuffer)
+    /// How many taps or failures a stream keeps for a consumer that has not read them.
+    private static let eventBuffer = 100
 
     private(set) var indicatorList: [Indicator] = []
     private(set) var drawingList: [Drawing] = []
@@ -151,13 +154,19 @@ public final class ChartController {
     // MARK: - Streams
 
     /// The crosshair's position each time it moves; `nil` when it leaves the chart.
+    ///
+    /// The stream keeps only the latest position, so a consumer that falls behind skips to it.
     public func crosshairMoves() -> AsyncStream<Crosshair?> { crosshairBroadcast.stream() }
 
     /// Each tap on the chart.
+    ///
+    /// The stream keeps the latest 100 taps its consumer has not read and drops older ones.
     public func taps() -> AsyncStream<ChartTap> { tapBroadcast.stream() }
 
     /// Each failure of a data source to deliver bars, and each symbol whose source is not one of the chart's data
     /// sources.
+    ///
+    /// The stream keeps the latest 100 failures its consumer has not read and drops older ones.
     public func dataSourceErrors() -> AsyncStream<DataSourceFailure> { failureBroadcast.stream() }
 
     // MARK: - Running
@@ -355,6 +364,11 @@ public final class ChartController {
 
     private func marketDidChange() {
         send(.setMarket(symbol, timeframe, force: false))
+    }
+
+    /// Loads the current market again from its data source, as the Retry button over a chart with no data does.
+    func reloadMarket() {
+        send(.setMarket(symbol, timeframe, force: true))
     }
 
     /// Runs `command` after the commands queued before it and returns its reply.

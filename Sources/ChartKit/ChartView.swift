@@ -32,7 +32,7 @@ public struct ChartView: View {
             ContentUnavailableView {
                 Label("No data", systemImage: "chart.xyaxis.line")
             } actions: {
-                Button("Retry") { Task { await controller.reload() } }
+                Button("Retry") { controller.reloadMarket() }
             }
         case .failed(let error):
             ContentUnavailableView {

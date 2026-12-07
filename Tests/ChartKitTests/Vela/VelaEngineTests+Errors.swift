@@ -36,6 +36,25 @@ extension VelaEngineTests {
         #expect(try await engine.debugLastBar() != nil)
     }
 
+    @Test func `retrying a market with no data loads it again without a restart`() async throws {
+        let source = MemorySource(name: "mem", bars: .hourly(count: 100))
+        source.error = URLError(.notConnectedToInternet)
+        let controller = chart(ChartController(dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour))
+        let webView = try #require(controller.engine.platformView as? WKWebView)
+        await controller.start()
+        try await untilFirstLoadReported(controller)
+        #expect(controller.phase == .noData)
+        _ = try await webView.callAsyncJavaScript("window.marker = 'kept'", contentWorld: .page)
+
+        source.error = nil
+        controller.reloadMarket()
+        try await until { controller.phase == .ready }
+        #expect(source.requests.count == 2)
+        #expect(try await webView.callAsyncJavaScript("return window.marker", contentWorld: .page) as? String == "kept")
+        let engine = try #require(controller.engine as? VelaEngine)
+        #expect(try await engine.debugLastBar() != nil)
+    }
+
     @Test func `an empty answer without an error is not no data`() async throws {
         let source = MemorySource(name: "mem")
         let controller = chart(ChartController(dataSource: source, symbol: "MEM:A", timeframe: .oneHour))
@@ -99,6 +118,47 @@ extension VelaEngineTests {
 
         controller.symbol = "MEM:OTHER"
         try await until { controller.phase == .ready && source.requests.contains { $0.symbol == "MEM:OTHER" } }
+    }
+
+    @Test func `a snapshot restored onto a source the chart lacks shows its market with no data`() async throws {
+        let other = chart(
+            ChartController(dataSource: MemorySource(name: "other", bars: .hourly(count: 100)), symbol: "OTHER:X", timeframe: .fourHours))
+        await other.start()
+        try await until { other.phase == .ready }
+        let snapshot = try await other.snapshot()
+
+        let source = MemorySource(name: "mem", bars: .hourly(count: 100))
+        let controller = chart(ChartController(dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour))
+        var failures = controller.dataSourceErrors().makeAsyncIterator()
+        await controller.start()
+        try await until { controller.phase == .ready }
+
+        try await controller.restore(snapshot)
+        let failure = try #require(await failures.next())
+        #expect(failure.symbol == "OTHER:X")
+        try await until { controller.phase == .noData }
+        #expect(controller.symbol == "OTHER:X")
+        #expect(controller.timeframe == .fourHours)
+    }
+
+    @Test func `a stored snapshot on a source the chart lacks starts on its market with no data`() async throws {
+        let other = chart(
+            ChartController(dataSource: MemorySource(name: "other", bars: .hourly(count: 100)), symbol: "OTHER:X", timeframe: .fourHours))
+        await other.start()
+        try await until { other.phase == .ready }
+        let snapshot = try await other.snapshot()
+
+        let source = MemorySource(name: "mem", bars: .hourly(count: 100))
+        let controller = chart(
+            ChartController(
+                dataSource: source, symbol: "MEM:DEMO", timeframe: .oneHour,
+                configuration: ChartConfiguration(stateStore: InMemoryStateStore(stored: snapshot))))
+        await controller.start()
+        try await until { controller.phase == .noData }
+        #expect(controller.restoredFromStore)
+        #expect(controller.symbol == "OTHER:X")
+        #expect(controller.timeframe == .fourHours)
+        #expect(source.requests.isEmpty)
     }
 
     @Test func `an unhandled promise rejection on the page is reported`() async throws {

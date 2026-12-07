@@ -374,6 +374,9 @@ final class VelaEngine: ChartEngine {
     /// too; otherwise it leaves an empty chart.
     private func loadEnded(_ market: Market, barCount: Int) {
         if barCount == 0, source(named: market.symbol.source) == nil {
+            // Vela reports a market change only once the market loads, which one no source serves never does, so a
+            // restore or a start onto it would leave the old market in the controller.
+            continuation.yield(.marketChanged(market.symbol, market.timeframe))
             let name = market.symbol.source ?? ""
             reportHistoryFailure(
                 DataSourceFailure(

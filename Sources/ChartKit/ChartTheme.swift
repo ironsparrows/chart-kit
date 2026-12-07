@@ -11,7 +11,7 @@ public struct ChartColor: Hashable, Sendable, Codable {
     /// Opacity, where 1 is opaque.
     public let opacity: Double
 
-    /// Creates a color; components outside `0...1` are clamped.
+    /// Creates a color; components outside `0...1` are clamped, and a component that is not finite becomes 0.
     public init(red: Double, green: Double, blue: Double, opacity: Double = 1) {
         self.red = ChartColor.clamped(red)
         self.green = ChartColor.clamped(green)
@@ -60,7 +60,7 @@ public struct ChartColor: Hashable, Sendable, Codable {
     }
 
     private static func clamped(_ value: Double) -> Double {
-        min(max(value, 0), 1)
+        value.isFinite ? min(max(value, 0), 1) : 0
     }
 }
 

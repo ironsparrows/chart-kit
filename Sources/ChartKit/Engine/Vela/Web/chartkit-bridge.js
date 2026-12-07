@@ -142,9 +142,9 @@
 
   function forwardEvents() {
     // Vela's `ready()` also resolves when a restored market replaces the first load, before that market loads,
-    // so `ready` waits for the load of the market the chart asks for as well. It goes before that load's
-    // `load:end`, which tells whether the market had bars. A first load of a market no source serves never
-    // resolves `ready()`, so the end of that load is enough.
+    // so `ready` waits for the load of the market the chart asks for as well. It goes after that load's
+    // `load:end`, which tells whether the market had bars, so the chart never shows ready before no data. A first
+    // load of a market no source serves never resolves `ready()`, so the end of that load is enough.
     let velaReady = false;
     let readyPosted = false;
     let loadedMarket = null;
@@ -162,8 +162,8 @@
     chart.on('load:end', (event) => {
       loadedMarket = `${symbolKey(event.symbol)}|${event.timeframe}`;
       loadedMarketUnserved = chart.data.resolve(event.symbol) === null;
-      postReadyOnceLoaded();
       post({ kind: 'load:end', symbol: event.symbol, timeframe: event.timeframe, bars: event.bars });
+      postReadyOnceLoaded();
     });
     chart.on('market:changed', (event) => {
       showDrawingsOf(event.symbol);
